@@ -2793,6 +2793,46 @@ def apply_single_meal_sf_dispatch_account(gset: Any, store: Any, *, dispatch_mod
     return mode
 
 
+# 商城订单推顺丰。临时单走门店零售店铺；接驳单走租户对接店铺（与配送大表同一账号）。
+SF_STORE_RETAIL_DISPATCH_TEMP = "temp"
+SF_STORE_RETAIL_DISPATCH_RELAY = "relay"
+
+
+def normalize_store_retail_sf_dispatch_mode(raw: str | None) -> str:
+    """商城订单推单类型：temp=临时单，relay=接驳单。空值按临时单。instant 与临时单同店铺。"""
+    mode = (raw or SF_STORE_RETAIL_DISPATCH_TEMP).strip().lower()
+    if mode in (SF_STORE_RETAIL_DISPATCH_TEMP, SF_RETAIL_DISPATCH_INSTANT):
+        return SF_STORE_RETAIL_DISPATCH_TEMP
+    if mode == SF_STORE_RETAIL_DISPATCH_RELAY:
+        return SF_STORE_RETAIL_DISPATCH_RELAY
+    raise ValueError("推单类型仅支持临时单（temp）或接驳单（relay）")
+
+
+def apply_store_retail_sf_dispatch_account(gset: Any, store: Any, *, dispatch_mode: str) -> str:
+    """按商城推单类型改写顺丰店铺，并返回规范化后的类型。
+
+    临时单：覆盖为门店「零售推顺丰店铺ID」。
+    接驳单：保留租户对接里的顺丰店铺，与配送大表创单用同一个号。
+    两边都是立即创单，运力差别由顺丰在对应店铺上开通的产品决定。
+    """
+    mode = normalize_store_retail_sf_dispatch_mode(dispatch_mode)
+    if mode == SF_STORE_RETAIL_DISPATCH_TEMP:
+        retail_shop = (getattr(store, "sf_retail_push_shop_id", None) or "").strip()
+        if not retail_shop:
+            raise ValueError(
+                "请先在「门店设置」填写「零售推顺丰店铺ID」（临时单账号；与配送大表接驳店铺区分）"
+            )
+        gset.SF_OPEN_SHOP_ID = retail_shop
+        shop_type = getattr(store, "sf_retail_push_shop_type", None)
+        if shop_type is not None:
+            gset.SF_OPEN_SHOP_TYPE = int(shop_type)
+        return mode
+    sheet_shop = str(getattr(gset, "SF_OPEN_SHOP_ID", None) or "").strip()
+    if not sheet_shop:
+        raise ValueError("请先在「租户对接」填写顺丰店铺编号（接驳单与配送大表共用该店铺）")
+    return mode
+
+
 @dataclass
 class _PreparedSingleMealRetailSfPush:
     """单次零售推顺丰：校验与报文准备结果（HTTP 前释放 DB 连接时使用）。"""

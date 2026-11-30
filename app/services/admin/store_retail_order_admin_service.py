@@ -520,8 +520,18 @@ def link_store_retail_order_to_sf_push_no_commit(
         row.fulfillment_status = _FULFILLMENT_SF_AWAITING_PICKUP
 
 
-def push_store_retail_order_to_sf(db: Session, *, order_id: int, store_id: int) -> dict[str, Any]:
-    """商城零售订单推顺丰（stop_id=retail-sro-{id}）。"""
+def push_store_retail_order_to_sf(
+    db: Session,
+    *,
+    order_id: int,
+    store_id: int,
+    dispatch_mode: str = "temp",
+) -> dict[str, Any]:
+    """商城零售订单推顺丰（stop_id=retail-sro-{id}）。
+
+    ``dispatch_mode=temp`` 使用门店「零售推顺丰店铺ID」（临时单）。
+    ``dispatch_mode=relay`` 使用租户对接顺丰店铺（接驳单，与配送大表同一账号）。
+    """
     from app.services.sf_open.client import SfOpenApiError, SfOpenClient
     from app.services.delivery.sf_same_city_service import (
         _create_order_payload,
@@ -529,6 +539,7 @@ def push_store_retail_order_to_sf(db: Session, *, order_id: int, store_id: int) 
         _persist_fail,
         _sf_push_request_snapshot,
         _sf_retail_order_push_lock,
+        apply_store_retail_sf_dispatch_account,
         merged_sf_integration_namespace,
         sf_push_user_message,
     )
@@ -548,9 +559,6 @@ def push_store_retail_order_to_sf(db: Session, *, order_id: int, store_id: int) 
     st_row = db.get(Store, int(store_id))
     if not st_row:
         raise ValueError("门店不存在")
-    retail_shop = (getattr(st_row, "sf_retail_push_shop_id", None) or "").strip()
-    if not retail_shop:
-        raise ValueError("请先在「门店设置」填写「零售推顺丰店铺ID」")
 
     tid = int(st_row.tenant_id)
     gset = merged_sf_integration_namespace(db, tid)
@@ -560,9 +568,8 @@ def push_store_retail_order_to_sf(db: Session, *, order_id: int, store_id: int) 
         raise ValueError("请配置顺丰取件电话与取件地址")
 
     gset = copy(gset)
-    gset.SF_OPEN_SHOP_ID = retail_shop
-    if getattr(st_row, "sf_retail_push_shop_type", None) is not None:
-        gset.SF_OPEN_SHOP_TYPE = int(st_row.sf_retail_push_shop_type)
+    mode = apply_store_retail_sf_dispatch_account(gset, st_row, dispatch_mode=dispatch_mode)
+    kind_label = "接驳单" if mode == "relay" else "临时单"
 
     addr = db.get(MemberAddress, int(order.member_address_id))
     if not addr:
@@ -628,6 +635,8 @@ def push_store_retail_order_to_sf(db: Session, *, order_id: int, store_id: int) 
         delivery_date=d,
     )
     snap_db = _sf_push_request_snapshot(snap_preview, pld, gset=gset)
+    # 落库区分本次是临时单还是接驳单，便于事后核对走了哪个店铺
+    snap_db["sf_dispatch_mode"] = mode
 
     with SfOpenClient() as httpc:
         with _sf_retail_order_push_lock(db, order_id=int(order.id)):
@@ -663,9 +672,10 @@ def push_store_retail_order_to_sf(db: Session, *, order_id: int, store_id: int) 
                 db.commit()
                 return {
                     "ok": True,
-                    "message": "已提交顺丰（商城零售）",
+                    "message": f"已提交顺丰{kind_label}（商城零售）",
                     "sf_order_id": str(sfo) if sfo is not None else None,
                     "stop_id": stop_id,
+                    "dispatch_mode": mode,
                 }
             except SfOpenApiError as e:
                 db.rollback()
@@ -686,8 +696,13 @@ def push_store_retail_order_to_sf(db: Session, *, order_id: int, store_id: int) 
 
 
 def bulk_push_store_retail_orders_to_sf(
-    db: Session, *, order_ids: list[int], store_id: int
+    db: Session,
+    *,
+    order_ids: list[int],
+    store_id: int,
+    dispatch_mode: str = "temp",
 ) -> dict[str, Any]:
+    """批量推商城订单。``dispatch_mode``：temp=临时单店铺，relay=接驳单（配送大表店铺）。"""
     from app.db.session import SessionLocal
     from app.services.delivery.sf_same_city_service import run_retail_sf_bulk_in_waves
 
@@ -697,7 +712,12 @@ def bulk_push_store_retail_orders_to_sf(
         sdb = SessionLocal()
         try:
             try:
-                out = push_store_retail_order_to_sf(db=sdb, order_id=int(oid), store_id=int(store_id))
+                out = push_store_retail_order_to_sf(
+                    db=sdb,
+                    order_id=int(oid),
+                    store_id=int(store_id),
+                    dispatch_mode=dispatch_mode,
+                )
                 return {"order_id": int(oid), "ok": True, "message": out.get("message", "ok")}
             except ValueError as e:
                 return {"order_id": int(oid), "ok": False, "message": str(e)}

@@ -1,6 +1,6 @@
 """管理端：商城零售订单 API。"""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from datetime import date
 
@@ -15,6 +15,7 @@ from app.schemas.store_retail_order import (
     StoreRetailOrderDeliveryPatchIn,
     StoreRetailOrderIdsIn,
     StoreRetailOrderRemarkPatchIn,
+    StoreRetailSfBatchDispatchIn,
 )
 from app.services.admin.retail_pick_summary_service import build_retail_pick_summary
 from app.services.admin.store_retail_order_admin_service import (
@@ -191,11 +192,20 @@ def admin_retail_order_dispatch_sf(
     db: SessionDep,
     admin_username: str = Depends(admin_staff_subject),
     store_id: Annotated[int, Query(description="门店 id，默认 1")] = 1,
+    dispatch_mode: Annotated[
+        Literal["temp", "relay"],
+        Query(description="temp=临时单（零售店铺）；relay=接驳单（配送大表店铺）"),
+    ] = "temp",
 ):
-    """商城零售：推送到顺丰。"""
+    """商城零售：推送到顺丰。temp 走临时单店铺，relay 走接驳单。"""
     _, store_id = require_admin_tenant_store(db, admin_username=admin_username, store_id=store_id)
     try:
-        out = push_store_retail_order_to_sf(db, order_id=int(order_id), store_id=int(store_id))
+        out = push_store_retail_order_to_sf(
+            db,
+            order_id=int(order_id),
+            store_id=int(store_id),
+            dispatch_mode=dispatch_mode,
+        )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     return success(data=out, msg=out.get("message", "已推送"))
@@ -203,16 +213,21 @@ def admin_retail_order_dispatch_sf(
 
 @router.post("/orders/retail-orders/batch-dispatch/sf-retail")
 def admin_retail_orders_batch_dispatch_sf(
-    body: StoreRetailOrderIdsIn,
+    body: StoreRetailSfBatchDispatchIn,
     db: SessionDep,
     admin_username: str = Depends(admin_staff_subject),
     store_id: Annotated[int, Query(description="门店 id，默认 1")] = 1,
 ):
+    """商城零售：批量推顺丰。dispatch_mode=temp 走临时单，relay 走接驳单。"""
     _, store_id = require_admin_tenant_store(db, admin_username=admin_username, store_id=store_id)
     out = bulk_push_store_retail_orders_to_sf(
-        db, order_ids=[int(x) for x in body.order_ids], store_id=int(store_id)
+        db,
+        order_ids=[int(x) for x in body.order_ids],
+        store_id=int(store_id),
+        dispatch_mode=body.dispatch_mode,
     )
-    return success(data=out, msg="批量推顺丰处理完成")
+    kind = "接驳单" if body.dispatch_mode == "relay" else "临时单"
+    return success(data=out, msg=f"批量推送{kind}处理完成")
 
 
 @router.post("/orders/retail-orders/sync-delivery-status")

@@ -129,6 +129,13 @@ class StoreRetailOrderIdsIn(BaseModel):
     order_ids: list[int] = Field(..., min_length=1, max_length=100)
 
 
+class StoreRetailSfBatchDispatchIn(BaseModel):
+    """商城订单：批量推顺丰。temp=临时单（零售店铺），relay=接驳单（配送大表店铺）。"""
+
+    order_ids: list[int] = Field(..., min_length=1, max_length=100)
+    dispatch_mode: Literal["temp", "relay"] = "temp"
+
+
 class StoreRetailAssignCourierIn(BaseModel):
     courier_id: str = Field(..., min_length=1, max_length=50)
 
