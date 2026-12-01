@@ -8,12 +8,15 @@ from typing import Any
 
 from app.schemas.store_print import (
     DELIVERY_ENJOY_MEAL_KEY,
+    DELIVERY_MEAL_FULL_KEY,
     DELIVERY_MEAL_FULL_TIPS,
     ENJOY_MEAL_GREETING,
     ENJOY_MEAL_PAPER_HEIGHT_MM,
     ENJOY_MEAL_PAPER_WIDTH_MM,
     ENJOY_MEAL_TIP_1,
     ENJOY_MEAL_TIP_2,
+    SF_WAYBILL_PAPER_HEIGHT_MM,
+    SF_WAYBILL_PAPER_WIDTH_MM,
     LabelItemIn,
 )
 
@@ -940,6 +943,10 @@ def render_label_payload(
         paper_height_mm = ENJOY_MEAL_PAPER_HEIGHT_MM
         margin_top_mm = 1
         margin_left_mm = 1
+    # 备餐面单（顺丰标准纸）：仅该模板锁定 76×130；紧凑/标准等模板仍用打印机档案尺寸
+    elif template_key == DELIVERY_MEAL_FULL_KEY:
+        paper_width_mm = SF_WAYBILL_PAPER_WIDTH_MM
+        paper_height_mm = SF_WAYBILL_PAPER_HEIGHT_MM
     return RenderedPrintPayload(
         feie_xp_content=_to_feie_xp_xml(
             item,

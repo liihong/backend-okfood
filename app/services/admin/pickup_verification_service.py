@@ -18,15 +18,15 @@ from app.schemas.admin import (
     PickupVerificationRetailRowOut,
     PickupVerificationSubscriptionRowOut,
 )
+from app.models.enums import MealPeriod
 from app.services.delivery.courier_service import (
     eligible_members_for_store_pickup,
     extra_delivered_ineligible_subscribers,
 )
+from app.services.dinner.eligibility import eligible_members_for_dinner_store_pickup
 from app.services.delivery.delivery_sheet_meal_units_service import DeliverySheetMealUnitsContext
-from app.services.delivery.delivery_sheet_service import (
-    _member_balance_quota,
-    _store_delivered_member_ids_on_date,
-)
+from app.services.delivery.delivery_sheet_push_snapshot_service import DeliverySheetDaySnapshots
+from app.services.delivery.delivery_sheet_service import _store_delivered_member_ids_on_date
 
 
 def _retail_member_display_name(member: Member | None) -> str:
@@ -42,6 +42,7 @@ def _subscription_pickup_rows(
     *,
     store_id: int,
     delivery_date: date,
+    meal_period: str = MealPeriod.LUNCH.value,
 ) -> list[PickupVerificationSubscriptionRowOut]:
     """订阅门店自提会员：复用大表同源 eligible + 已扣次补录，但不构建到家分组。"""
     if not is_subscription_delivery_day(delivery_date):
@@ -49,8 +50,18 @@ def _subscription_pickup_rows(
 
     sid = int(store_id)
     d = delivery_date
-    pu_members, _pu_defaults = eligible_members_for_store_pickup(db, delivery_date=d, store_id=sid)
-    day_delivered_ids = _store_delivered_member_ids_on_date(db, store_id=sid, delivery_date=d)
+    period = (meal_period or MealPeriod.LUNCH.value).strip().lower()
+    if period == MealPeriod.DINNER.value:
+        pu_members, _pu_defaults = eligible_members_for_dinner_store_pickup(
+            db, delivery_date=d, store_id=sid
+        )
+    else:
+        pu_members, _pu_defaults = eligible_members_for_store_pickup(
+            db, delivery_date=d, store_id=sid
+        )
+    day_delivered_ids = _store_delivered_member_ids_on_date(
+        db, store_id=sid, delivery_date=d, meal_period=period
+    )
     _ex_h, _ex_dh, ex_pu, _ex_pud = extra_delivered_ineligible_subscribers(
         db,
         delivery_date=d,
@@ -61,11 +72,25 @@ def _subscription_pickup_rows(
         day_delivered_member_ids=day_delivered_ids,
     )
     all_pu = list(pu_members) + list(ex_pu)
-    units_ctx = DeliverySheetMealUnitsContext.load(db, store_id=sid, delivery_date=d)
+    day_snap = DeliverySheetDaySnapshots.load(
+        db, store_id=sid, delivery_date=d, meal_period=period
+    )
+    units_ctx = DeliverySheetMealUnitsContext.from_day_snapshots(day_snap, db=db)
+
+    from app.services.meal_period.balance import balance_quota_for_sheet_period
+    from app.services.meal_period.units import load_dinner_meal_period_states_map
+
+    dinner_state_map = {}
+    if period == MealPeriod.DINNER.value and all_pu:
+        dinner_state_map = load_dinner_meal_period_states_map(db, [int(m.id) for m in all_pu])
 
     rows: list[PickupVerificationSubscriptionRowOut] = []
     for mem in sorted(all_pu, key=lambda x: (x.id in day_delivered_ids, (x.phone or ""))):
-        bal, quota = _member_balance_quota(mem)
+        bal, quota = balance_quota_for_sheet_period(
+            mem,
+            meal_period=period,
+            state_row=dinner_state_map.get(int(mem.id)),
+        )
         rows.append(
             PickupVerificationSubscriptionRowOut(
                 member_id=int(mem.id),
@@ -129,18 +154,12 @@ def list_pickup_verification_panel(
     delivery_date: date,
     meal_period: str = "lunch",
 ) -> PickupVerificationListOut:
-    """首页核销舱：午餐含订阅自提和午餐零售；晚餐只有零售自提。
-
-    订阅门店自提只走午餐。晚餐订阅是配送到家，不进核销仓。
-    """
-    from app.models.enums import MealPeriod
+    """首页核销舱：午餐/晚餐各含本餐段订阅自提 + 同餐段零售自提。"""
     from app.services.meal_period.normalize import normalize_meal_period
 
     period = normalize_meal_period(meal_period)
-    sub_rows = (
-        _subscription_pickup_rows(db, store_id=store_id, delivery_date=delivery_date)
-        if period == MealPeriod.LUNCH.value
-        else []
+    sub_rows = _subscription_pickup_rows(
+        db, store_id=store_id, delivery_date=delivery_date, meal_period=period
     )
     retail_rows = _retail_pickup_rows(
         db, store_id=store_id, delivery_date=delivery_date, meal_period=period

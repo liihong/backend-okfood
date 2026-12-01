@@ -661,7 +661,7 @@ def delivery_sheet_metrics_for_dinner_date(
     store_id: int,
     metrics_cache: dict[date, DeliverySheetDayMetrics] | None = None,
 ) -> DeliverySheetDayMetrics:
-    """晚餐营业概览：仅到家配送，不含自提；餐段 delivery_logs / 推单快照为 dinner。"""
+    """晚餐营业概览：到家 + 晚餐订阅门店自提；餐段 delivery_logs / 推单快照为 dinner。"""
     if metrics_cache is not None and delivery_date in metrics_cache:
         return metrics_cache[delivery_date]
     empty = DeliverySheetDayMetrics(0, 0, 0, 0, 0, 0)
@@ -1727,9 +1727,13 @@ def build_delivery_sheet(
             store_id=sid,
             day_snap=day_snap,
         )
-    # 与到家列表一并拉取自提会员（晚餐视图不含自提）
+    # 自提会员按餐段拆分：午餐视图走午餐池；晚餐视图走晚餐池，互不影响统计。
     if view == DeliverySheetView.DINNER.value:
-        pu_members, pu_defaults = [], {}
+        from app.services.dinner.eligibility import eligible_members_for_dinner_store_pickup
+
+        pu_members, pu_defaults = eligible_members_for_dinner_store_pickup(
+            db, delivery_date=d, store_id=sid, tenant_id=tid
+        )
     else:
         pu_members, pu_defaults = eligible_members_for_store_pickup(
             db, delivery_date=d, store_id=sid, tenant_id=tid
@@ -1912,7 +1916,11 @@ def build_delivery_sheet(
         ):
             addr = pu_defaults.get(mem.id)
             rmk = _member_line_remarks(mem, addr)
-            bal, quota = _member_balance_quota(mem)
+            bal, quota = balance_quota_for_sheet_period(
+                mem,
+                meal_period=meal_period,
+                state_row=dinner_state_map.get(int(mem.id)),
+            )
             mem_units = units_ctx.units_for(mem)
             lines.append(
                 DeliverySheetMemberOut(

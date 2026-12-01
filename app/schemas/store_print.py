@@ -40,6 +40,11 @@ DELIVERY_ENJOY_MEAL_KEY = "delivery_enjoy_meal"
 ENJOY_MEAL_PAPER_WIDTH_MM = 75
 ENJOY_MEAL_PAPER_HEIGHT_MM = 50
 
+# 顺丰标准面单纸（如租户 1 备餐面单）：锁定 76×130，避免打印机档案误配 100×150 多走空白纸
+DELIVERY_MEAL_FULL_KEY = "delivery_meal_full"
+SF_WAYBILL_PAPER_WIDTH_MM = 76
+SF_WAYBILL_PAPER_HEIGHT_MM = 130
+
 PRINT_TEMPLATES: list[dict[str, Any]] = [
     {
         "key": "delivery_meal_full",
