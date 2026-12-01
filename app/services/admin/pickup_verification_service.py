@@ -122,6 +122,64 @@ def _retail_pickup_rows(
     return rows
 
 
+def _dinner_subscription_pickup_rows(
+    db: Session,
+    *,
+    store_id: int,
+    delivery_date: date,
+) -> list[PickupVerificationSubscriptionRowOut]:
+    """晚餐订阅门店自提。次数和已核销都只看晚餐，不读午餐余额。"""
+    from app.services.delivery.delivery_sheet_meal_units_service import DeliverySheetMealUnitsContext
+    from app.services.delivery.delivery_sheet_push_snapshot_service import DeliverySheetDaySnapshots
+    from app.services.dinner.eligibility import eligible_members_for_dinner_store_pickup
+    from app.services.meal_period.balance import dinner_balance_and_quota
+    from app.services.meal_period.units import load_dinner_meal_period_states_map
+
+    if not is_subscription_delivery_day(delivery_date):
+        return []
+
+    sid = int(store_id)
+    d = delivery_date
+    pu_members, _pu_defaults = eligible_members_for_dinner_store_pickup(
+        db, delivery_date=d, store_id=sid
+    )
+    day_delivered_ids = _store_delivered_member_ids_on_date(
+        db, store_id=sid, delivery_date=d, meal_period="dinner"
+    )
+    _ex_h, _ex_dh, ex_pu, _ex_pud = extra_delivered_ineligible_subscribers(
+        db,
+        delivery_date=d,
+        already_home=set(),
+        already_pickup={int(m.id) for m in pu_members},
+        delivery_region_id=None,
+        store_id=sid,
+        day_delivered_member_ids=day_delivered_ids,
+    )
+    all_pu = list(pu_members) + list(ex_pu)
+    day_snap = DeliverySheetDaySnapshots.load(
+        db, store_id=sid, delivery_date=d, meal_period="dinner"
+    )
+    units_ctx = DeliverySheetMealUnitsContext.from_day_snapshots(day_snap, db=db)
+    state_map = load_dinner_meal_period_states_map(db, [int(m.id) for m in all_pu])
+
+    rows: list[PickupVerificationSubscriptionRowOut] = []
+    for mem in sorted(all_pu, key=lambda x: (x.id in day_delivered_ids, (x.phone or ""))):
+        bal, quota = dinner_balance_and_quota(state_map.get(int(mem.id)))
+        rows.append(
+            PickupVerificationSubscriptionRowOut(
+                member_id=int(mem.id),
+                plan_type=(mem.plan_type or "").strip() or None,
+                name=(mem.name or "").strip(),
+                phone=(mem.phone or "").strip(),
+                daily_meal_units=units_ctx.units_for(mem),
+                balance=bal,
+                meal_quota_total=quota,
+                is_delivered=int(mem.id) in day_delivered_ids,
+            )
+        )
+    return rows
+
+
 def list_pickup_verification_panel(
     db: Session,
     *,
@@ -129,10 +187,7 @@ def list_pickup_verification_panel(
     delivery_date: date,
     meal_period: str = "lunch",
 ) -> PickupVerificationListOut:
-    """首页核销舱：午餐含订阅自提和午餐零售；晚餐只有零售自提。
-
-    订阅门店自提只走午餐。晚餐订阅是配送到家，不进核销仓。
-    """
+    """首页核销舱：午餐订阅自提看午餐次数，晚餐订阅自提看晚餐次数。两边都含对应餐段的零售自提。"""
     from app.models.enums import MealPeriod
     from app.services.meal_period.normalize import normalize_meal_period
 
@@ -140,7 +195,9 @@ def list_pickup_verification_panel(
     sub_rows = (
         _subscription_pickup_rows(db, store_id=store_id, delivery_date=delivery_date)
         if period == MealPeriod.LUNCH.value
-        else []
+        else _dinner_subscription_pickup_rows(
+            db, store_id=store_id, delivery_date=delivery_date
+        )
     )
     retail_rows = _retail_pickup_rows(
         db, store_id=store_id, delivery_date=delivery_date, meal_period=period

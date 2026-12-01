@@ -40,7 +40,46 @@ def eligible_members_for_dinner_delivery(
     晚餐到家应配送会员：日程与午餐相同；余额、请假、暂停只看晚餐。
     午餐请假不再阻断晚餐。不按开卡工单餐段排除：午餐卡只加了晚餐次数也会进。
     暂停晚餐的人不进，除非当天就是指定配送日。
+    门店自提不进到家名单，走 eligible_members_for_dinner_store_pickup。
     """
+    return _eligible_dinner_members(
+        db,
+        delivery_date=delivery_date,
+        delivery_region_id=delivery_region_id,
+        tenant_id=tenant_id,
+        store_id=store_id,
+        store_pickup=False,
+    )
+
+
+def eligible_members_for_dinner_store_pickup(
+    db: Session,
+    *,
+    delivery_date: date,
+    tenant_id: int | None = None,
+    store_id: int | None = None,
+) -> tuple[list[Member], dict[int, MemberAddress | None]]:
+    """晚餐门店自提：次数、请假、暂停只看晚餐。不看午餐剩余次数，不按片区过滤。"""
+    return _eligible_dinner_members(
+        db,
+        delivery_date=delivery_date,
+        delivery_region_id=None,
+        tenant_id=tenant_id,
+        store_id=store_id,
+        store_pickup=True,
+    )
+
+
+def _eligible_dinner_members(
+    db: Session,
+    *,
+    delivery_date: date,
+    delivery_region_id: int | None,
+    tenant_id: int | None,
+    store_id: int | None,
+    store_pickup: bool,
+) -> tuple[list[Member], dict[int, MemberAddress | None]]:
+    """晚餐订阅名单。store_pickup 区分到家和门店自提，其余口径相同。"""
     if not is_subscription_delivery_day(delivery_date):
         return [], {}
 
@@ -67,13 +106,13 @@ def eligible_members_for_dinner_delivery(
             Member.is_active.is_(True),
             sql_not_blocked_by_pause_on_date(delivery_date),
             dinner_state,
-            Member.store_pickup.is_(False),
+            Member.store_pickup.is_(True) if store_pickup else Member.store_pickup.is_(False),
             started,
             _member_not_skip_subscription_saturday(d),
             _member_scope_clause(tenant_id=tenant_id, store_id=store_id),
         )
     )
-    if delivery_region_id is not None:
+    if delivery_region_id is not None and not store_pickup:
         q = q.where(MemberAddress.delivery_region_id == delivery_region_id)
 
     rows = db.execute(q).all()

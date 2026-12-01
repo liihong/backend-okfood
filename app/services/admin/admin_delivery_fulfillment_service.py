@@ -46,8 +46,24 @@ def _eligible_ids_home(
     return {int(m.id) for m in members}
 
 
-def _eligible_ids_pickup(db: Session, d: date, *, store_id: int) -> set[int]:
-    members, _ = eligible_members_for_store_pickup(db, delivery_date=d, store_id=int(store_id))
+def _eligible_ids_pickup(
+    db: Session,
+    d: date,
+    *,
+    store_id: int,
+    meal_period: str = MealPeriod.LUNCH.value,
+) -> set[int]:
+    period = _normalize_meal_period(meal_period)
+    if period == MealPeriod.DINNER.value:
+        from app.services.dinner.eligibility import eligible_members_for_dinner_store_pickup
+
+        members, _ = eligible_members_for_dinner_store_pickup(
+            db, delivery_date=d, store_id=int(store_id)
+        )
+    else:
+        members, _ = eligible_members_for_store_pickup(
+            db, delivery_date=d, store_id=int(store_id)
+        )
     return {int(m.id) for m in members}
 
 
@@ -68,10 +84,6 @@ def _subscription_fulfilled_apply(
     if kind not in ("home", "pickup"):
         raise HTTPException(status_code=400, detail="类型无效")
     period = _normalize_meal_period(meal_period)
-    # 门店自提仍仅午餐口径（晚餐无自提大表）
-    if kind == "pickup" and period == MealPeriod.DINNER.value:
-        raise HTTPException(status_code=400, detail="晚餐不支持门店自提标记")
-
     d = delivery_date
     today = today_shanghai()
     if int(member_id) not in ok_ids:
@@ -201,7 +213,7 @@ def admin_mark_subscription_fulfilled(
     if kind == "home":
         ok_ids = _eligible_ids_home(db, d, store_id=int(store_id), meal_period=period)
     else:
-        ok_ids = _eligible_ids_pickup(db, d, store_id=int(store_id))
+        ok_ids = _eligible_ids_pickup(db, d, store_id=int(store_id), meal_period=period)
     op = (admin_username or "admin").strip()[:44]
     op_tag = f"admin:{op}"[:50]
     renew = _subscription_fulfilled_apply(

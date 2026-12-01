@@ -36,7 +36,7 @@ const emit = defineEmits(['menu-day-stock-saved'])
 /** @typedef {SubscriptionPickupRow | RetailPickupRow} PickupRow */
 
 const pickupLoading = ref(false)
-/** 午餐、晚餐各一份名单。订阅自提只出现在午餐。 */
+/** 午餐、晚餐各一份名单。订阅自提按餐段分仓，晚餐不读午餐次数。 */
 const pickupCabins = ref([
   { key: 'lunch', title: '午餐核销仓', search: '', rows: [], pending: 0 },
   { key: 'dinner', title: '晚餐核销仓', search: '', rows: [], pending: 0 },
@@ -226,7 +226,7 @@ function applyPickupCabin(key, data) {
 }
 
 /** 单行自提核销：订阅走 delivery-mark；单次零售走 mark-delivered */
-async function verifyPickup(row) {
+async function verifyPickup(row, mealPeriod = 'lunch') {
   if (row.is_delivered || markingKey.value != null) return
   const d0 = (props.businessDate || '').trim()
   if (!d0) return
@@ -247,6 +247,7 @@ async function verifyPickup(row) {
             member_id: Number(row.member_id),
             delivery_date: d0,
             kind: 'pickup',
+            meal_period: mealPeriod === 'dinner' ? 'dinner' : 'lunch',
           }),
         },
         { auth: true },
@@ -521,7 +522,7 @@ watch(
                   type="button"
                   class="dpk-btn-verify"
                   :disabled="row.is_delivered || markingKey === pickupRowMarkKey(row)"
-                  @click="verifyPickup(row)"
+                  @click="verifyPickup(row, cabin.key)"
                 >
                   {{
                     row.is_delivered

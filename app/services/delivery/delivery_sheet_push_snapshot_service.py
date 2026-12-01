@@ -405,14 +405,24 @@ def _collect_pickup_member_meal_units_for_snapshot(
     delivery_date: date,
     meal_period: str = DEFAULT_MEAL_PERIOD,
 ) -> dict[str, int]:
-    """首次推单时刻：把门店自提应备餐会员写入份数快照（自提不进顺丰停靠点）。"""
+    """首次推单时刻：把门店自提应备餐会员写入份数快照（自提不进顺丰停靠点）。
+
+    午餐快照用午餐自提名单，晚餐快照用晚餐自提名单，避免两餐次数串在一起。
+    """
     from app.services.delivery.courier_service import eligible_members_for_store_pickup
     from app.services.meal_period.units import effective_daily_meal_units_for_period
 
     period = (meal_period or DEFAULT_MEAL_PERIOD).strip().lower()
-    pu_members, _ = eligible_members_for_store_pickup(
-        db, delivery_date=delivery_date, store_id=int(store_id)
-    )
+    if period == MealPeriod.DINNER.value:
+        from app.services.dinner.eligibility import eligible_members_for_dinner_store_pickup
+
+        pu_members, _ = eligible_members_for_dinner_store_pickup(
+            db, delivery_date=delivery_date, store_id=int(store_id)
+        )
+    else:
+        pu_members, _ = eligible_members_for_store_pickup(
+            db, delivery_date=delivery_date, store_id=int(store_id)
+        )
     out: dict[str, int] = {}
     for m in pu_members:
         out[str(int(m.id))] = effective_daily_meal_units_for_period(db, m, period)

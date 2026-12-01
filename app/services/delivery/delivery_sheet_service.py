@@ -654,6 +654,43 @@ def delivery_sheet_metrics_for_date(
     return result
 
 
+def _dinner_pickup_meal_split(
+    db: Session,
+    *,
+    delivery_date: date,
+    store_id: int,
+    day_delivered_ids: set[int],
+    units_ctx: DeliverySheetMealUnitsContext,
+    already_home: set[int],
+) -> tuple[int, int]:
+    """晚餐门店自提待核销份数、已核销份数。只用晚餐次数，不读午餐余额。"""
+    from app.services.dinner.eligibility import eligible_members_for_dinner_store_pickup
+
+    sid = int(store_id)
+    pu_members, _pu_defaults = eligible_members_for_dinner_store_pickup(
+        db,
+        delivery_date=delivery_date,
+        store_id=sid,
+        tenant_id=_tenant_id_for_store(db, sid),
+    )
+    _ex_h, _ex_dh, ex_pu, _ex_pud = extra_delivered_ineligible_subscribers(
+        db,
+        delivery_date=delivery_date,
+        already_home=already_home,
+        already_pickup={int(m.id) for m in pu_members},
+        delivery_region_id=None,
+        store_id=sid,
+        tenant_id=_tenant_id_for_store(db, sid),
+        day_delivered_member_ids=day_delivered_ids,
+    )
+    all_pu = list(pu_members) + list(ex_pu)
+    pu_mids = {int(m.id) for m in all_pu}
+    delivered_set = day_delivered_ids & pu_mids
+    pu_delivered = sum(units_ctx.units_for(m) for m in all_pu if int(m.id) in delivered_set)
+    pu_pending = sum(units_ctx.units_for(m) for m in all_pu if int(m.id) not in delivered_set)
+    return pu_pending, pu_delivered
+
+
 def delivery_sheet_metrics_for_dinner_date(
     db: Session,
     *,
@@ -661,7 +698,7 @@ def delivery_sheet_metrics_for_dinner_date(
     store_id: int,
     metrics_cache: dict[date, DeliverySheetDayMetrics] | None = None,
 ) -> DeliverySheetDayMetrics:
-    """晚餐营业概览：仅到家配送，不含自提；餐段 delivery_logs / 推单快照为 dinner。"""
+    """晚餐营业概览：到家与门店自提分开计份。自提只看晚餐次数。"""
     if metrics_cache is not None and delivery_date in metrics_cache:
         return metrics_cache[delivery_date]
     empty = DeliverySheetDayMetrics(0, 0, 0, 0, 0, 0)
@@ -694,13 +731,21 @@ def delivery_sheet_metrics_for_dinner_date(
         else:
             home_pending += u
     home_stop_count = _count_home_delivery_stops(sheet_members)
+    pu_pending, pu_delivered = _dinner_pickup_meal_split(
+        db,
+        delivery_date=d,
+        store_id=sid,
+        day_delivered_ids=day_delivered_ids,
+        units_ctx=units_ctx,
+        already_home=home_mids,
+    )
 
     result = DeliverySheetDayMetrics(
         home_pending_meal_total=home_pending,
         home_delivered_meal_total=home_delivered,
-        pickup_meal_total=0,
-        pickup_pending_meal_total=0,
-        pickup_delivered_meal_total=0,
+        pickup_meal_total=pu_delivered + pu_pending,
+        pickup_pending_meal_total=pu_pending,
+        pickup_delivered_meal_total=pu_delivered,
         home_stop_count=home_stop_count,
     )
     if metrics_cache is not None:
@@ -711,8 +756,11 @@ def delivery_sheet_metrics_for_dinner_date(
 def delivery_sheet_metrics_pending_sql_for_dinner_future_date(
     db: Session, *, delivery_date: date, store_id: int
 ) -> DeliverySheetDayMetrics:
-    """未来供餐日晚餐：SQL 聚合晚餐 eligible 到家份数（无自提）。"""
-    from app.services.dinner.eligibility import eligible_members_for_dinner_delivery
+    """未来供餐日晚餐：到家份数与门店自提份数都按晚餐次数汇总。"""
+    from app.services.dinner.eligibility import (
+        eligible_members_for_dinner_delivery,
+        eligible_members_for_dinner_store_pickup,
+    )
     from app.services.meal_period.units import effective_daily_meal_units_for_period
 
     empty = DeliverySheetDayMetrics(0, 0, 0, 0, 0, 0)
@@ -728,11 +776,20 @@ def delivery_sheet_metrics_pending_sql_for_dinner_future_date(
     total = sum(
         effective_daily_meal_units_for_period(db, m, MealPeriod.DINNER.value) for m in members
     )
+    pickup_members, _ = eligible_members_for_dinner_store_pickup(
+        db,
+        delivery_date=delivery_date,
+        store_id=int(store_id),
+        tenant_id=_tenant_id_for_store(db, int(store_id)),
+    )
+    pickup_total = sum(
+        effective_daily_meal_units_for_period(db, m, MealPeriod.DINNER.value) for m in pickup_members
+    )
     return DeliverySheetDayMetrics(
         home_pending_meal_total=int(total),
         home_delivered_meal_total=0,
-        pickup_meal_total=0,
-        pickup_pending_meal_total=0,
+        pickup_meal_total=int(pickup_total),
+        pickup_pending_meal_total=int(pickup_total),
         pickup_delivered_meal_total=0,
         home_stop_count=0,
     )
@@ -1231,8 +1288,11 @@ def delivery_sheet_metrics_prep_preview_for_future_date(
 def delivery_sheet_metrics_prep_preview_for_dinner_future_date(
     db: Session, *, delivery_date: date, store_id: int
 ) -> DeliverySheetDayMetrics:
-    """营业概览「明日晚餐备餐」专用：未来供餐日纳入晚餐 pending 预览。"""
-    from app.services.dinner.eligibility import eligible_members_for_dinner_delivery
+    """营业概览「明日晚餐备餐」专用：未来供餐日纳入晚餐 pending 预览，含门店自提。"""
+    from app.services.dinner.eligibility import (
+        eligible_members_for_dinner_delivery,
+        eligible_members_for_dinner_store_pickup,
+    )
     from app.services.meal_period.dinner_units import prep_preview_dinner_daily_meal_units
     from app.services.meal_period.units import (
         dinner_daily_meal_units_from_state,
@@ -1249,22 +1309,36 @@ def delivery_sheet_metrics_prep_preview_for_dinner_future_date(
         store_id=int(store_id),
         tenant_id=_tenant_id_for_store(db, int(store_id)),
     )
-    state_map = load_dinner_meal_period_states_map(db, [int(m.id) for m in members])
-    total = 0
-    for m in members:
-        row = state_map.get(int(m.id))
-        preview_units = prep_preview_dinner_daily_meal_units(row)
-        d_bal = max(0, int(row.balance or 0)) if row is not None else 0
-        current_units = dinner_daily_meal_units_from_state(row)
-        # pending 增份后余额不足时，00:01 落库后将退出大表，预览不计入
-        if preview_units > current_units and d_bal < preview_units:
-            continue
-        total += preview_units
+    pickup_members, _ = eligible_members_for_dinner_store_pickup(
+        db,
+        delivery_date=delivery_date,
+        store_id=int(store_id),
+        tenant_id=_tenant_id_for_store(db, int(store_id)),
+    )
+    state_map = load_dinner_meal_period_states_map(
+        db, [int(m.id) for m in members] + [int(m.id) for m in pickup_members]
+    )
+
+    def _preview_units(group: list[Member]) -> int:
+        subtotal = 0
+        for member in group:
+            row = state_map.get(int(member.id))
+            preview_units = prep_preview_dinner_daily_meal_units(row)
+            d_bal = max(0, int(row.balance or 0)) if row is not None else 0
+            current_units = dinner_daily_meal_units_from_state(row)
+            # pending 增份后余额不足时，00:01 落库后将退出大表，预览不计入
+            if preview_units > current_units and d_bal < preview_units:
+                continue
+            subtotal += preview_units
+        return subtotal
+
+    total = _preview_units(members)
+    pickup_total = _preview_units(pickup_members)
     return DeliverySheetDayMetrics(
         home_pending_meal_total=int(total),
         home_delivered_meal_total=0,
-        pickup_meal_total=0,
-        pickup_pending_meal_total=0,
+        pickup_meal_total=int(pickup_total),
+        pickup_pending_meal_total=int(pickup_total),
         pickup_delivered_meal_total=0,
         home_stop_count=0,
     )
@@ -1727,9 +1801,13 @@ def build_delivery_sheet(
             store_id=sid,
             day_snap=day_snap,
         )
-    # 与到家列表一并拉取自提会员（晚餐视图不含自提）
+    # 午餐自提看午餐次数；晚餐自提看晚餐次数。送到家名单仍排除门店自提。
     if view == DeliverySheetView.DINNER.value:
-        pu_members, pu_defaults = [], {}
+        from app.services.dinner.eligibility import eligible_members_for_dinner_store_pickup
+
+        pu_members, pu_defaults = eligible_members_for_dinner_store_pickup(
+            db, delivery_date=d, store_id=sid, tenant_id=tid
+        )
     else:
         pu_members, pu_defaults = eligible_members_for_store_pickup(
             db, delivery_date=d, store_id=sid, tenant_id=tid
@@ -1912,7 +1990,14 @@ def build_delivery_sheet(
         ):
             addr = pu_defaults.get(mem.id)
             rmk = _member_line_remarks(mem, addr)
-            bal, quota = _member_balance_quota(mem)
+            if meal_period == MealPeriod.DINNER.value:
+                bal, quota = balance_quota_for_sheet_period(
+                    mem,
+                    meal_period=meal_period,
+                    state_row=dinner_state_map.get(int(mem.id)),
+                )
+            else:
+                bal, quota = _member_balance_quota(mem)
             mem_units = units_ctx.units_for(mem)
             lines.append(
                 DeliverySheetMemberOut(
