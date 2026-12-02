@@ -140,11 +140,12 @@ function layoutToHtml(layout, paperW, paperH) {
   return `<table style="width:${w}mm;height:${h}mm;border-collapse:collapse;border:none;margin:0;padding:0;"><tr><td style="padding:0;margin:0;border:none;height:${h}mm;overflow:hidden;vertical-align:top;"><div style="position:relative;width:${w}mm;height:${h}mm;overflow:hidden;color:#000;">${htmlBlocks}</div></td></tr></table>`
 }
 
-/** 将本页前 N 个打印项标为普通项（ItemType=0）。切勿设为 1/2（页眉页脚），否则易自动生成第二页空白纸。 */
+/** 将本页前 N 个打印项标为普通项（ItemType=0）。切勿设为 1/2（页眉页脚），否则易自动生成第二页空白纸。
+ *  Lodop SET_PRINT_STYLEA(0,...) = 最近添加的项，依此类推，必须 0-based 否则会漏掉最后一个条码项。 */
 function markRecentItemsNormal(lodop, itemCount) {
   const n = Math.max(1, Math.floor(Number(itemCount) || 1))
-  for (let itemNo = 1; itemNo <= n; itemNo += 1) {
-    lodop.SET_PRINT_STYLEA(itemNo, 'ItemType', 0)
+  for (let i = 0; i < n; i += 1) {
+    lodop.SET_PRINT_STYLEA(i, 'ItemType', 0)
   }
 }
 
