@@ -320,14 +320,15 @@ const homeDeliveryStopCount = computed(() => {
   return n
 })
 
-/** 到家合计份数（待送达 + 已送达），与接口根字段一致 */
-const sheetHomeMealTotal = computed(
+/** 需备单量 = 到家待送达 + 已送达 + 门店自提。自提芯片仍单独展示自提份数。 */
+const sheetPrepMealTotal = computed(
   () =>
     (Number(sheetToday.value.home_pending_meal_total) || 0) +
-    (Number(sheetToday.value.home_delivered_meal_total) || 0),
+    (Number(sheetToday.value.home_delivered_meal_total) || 0) +
+    (Number(sheetToday.value.pickup_meal_total) || 0),
 )
 
-const displayHomeMealTotal = useAnimatedInteger(() => sheetHomeMealTotal.value, { duration: 820 })
+const displayHomeMealTotal = useAnimatedInteger(() => sheetPrepMealTotal.value, { duration: 820 })
 const displayPickupMealTotal = useAnimatedInteger(
   () => Number(sheetToday.value.pickup_meal_total) || 0,
   { duration: 820 },

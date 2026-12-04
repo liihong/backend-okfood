@@ -1,6 +1,6 @@
 """日库存统一口径（全系统单次可售剩余唯一计算源）。
 
-公式：后厨出餐 − 到家配送 − 自提(午) − 单次零售 + 损耗/回补流水 = 剩余。
+公式：后厨出餐 − 到家配送 − 自提 − 单次零售 + 损耗/回补流水 = 剩余。午餐、晚餐都减本餐段自提。
 管理端顶卡、本周菜单、小程序展示与下单校验均须调用本模块，禁止重复实现。
 """
 
@@ -202,7 +202,7 @@ def get_day_stock_breakdown(
     meal_period: str,
     metrics_cache: dict | None = None,
 ) -> DayStockBreakdown:
-    """剩余 = 后厨出餐 − 到家配送 − 自提(午) − 单次零售 + sum(流水 delta)。"""
+    """剩余 = 后厨出餐 − 到家配送 − 本餐段自提 − 单次零售 + sum(流水 delta)。"""
     sid = int(store_id)
     period = normalize_meal_period(meal_period)
     kitchen = weekly_menu_day_total_stock(db, business_date, store_id=sid, meal_period=period)
@@ -214,7 +214,7 @@ def get_day_stock_breakdown(
         metrics_cache=metrics_cache,
     )
     home_total = int(metrics.home_pending_meal_total) + int(metrics.home_delivered_meal_total)
-    pickup_total = int(metrics.pickup_meal_total) if period == MealPeriod.LUNCH.value else 0
+    pickup_total = int(metrics.pickup_meal_total)
     retail_map = paid_single_retail_portions_by_dates(db, [business_date], store_id=sid, meal_period=period)
     retail = int(retail_map.get(business_date, 0))
     delta_sum = sum_adjustment_deltas(db, store_id=sid, business_date=business_date, meal_period=period)
