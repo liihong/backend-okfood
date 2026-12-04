@@ -1503,7 +1503,6 @@ class="member-pill"
                 v-model="editForm.pay_status"
                 class="co-edit-row-select"
                 :class="{ 'co-edit-pay--paid': editForm.pay_status === '已缴' }"
-                :disabled="editForm.applied_to_member"
               >
                 <el-option label="未缴" value="未缴" />
                 <el-option label="已缴" value="已缴" />
