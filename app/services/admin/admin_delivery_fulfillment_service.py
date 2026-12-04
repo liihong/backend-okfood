@@ -61,9 +61,13 @@ def _eligible_ids_pickup(
             db, delivery_date=d, store_id=int(store_id)
         )
     else:
+<<<<<<< HEAD
         members, _ = eligible_members_for_store_pickup(
             db, delivery_date=d, store_id=int(store_id)
         )
+=======
+        members, _ = eligible_members_for_store_pickup(db, delivery_date=d, store_id=int(store_id))
+>>>>>>> fdbe50f0bef0f18bb3d64c21906b699d3f6d3c76
     return {int(m.id) for m in members}
 
 
@@ -84,6 +88,10 @@ def _subscription_fulfilled_apply(
     if kind not in ("home", "pickup"):
         raise HTTPException(status_code=400, detail="类型无效")
     period = _normalize_meal_period(meal_period)
+<<<<<<< HEAD
+=======
+
+>>>>>>> fdbe50f0bef0f18bb3d64c21906b699d3f6d3c76
     d = delivery_date
     today = today_shanghai()
     if int(member_id) not in ok_ids:

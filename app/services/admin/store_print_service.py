@@ -18,6 +18,7 @@ from app.models.tenant_integration_settings import TenantIntegrationSettings
 from app.schemas.store_print import (
     CLOUD_PRINT_BRANDS,
     DEFAULT_SCENE_TEMPLATE,
+    DELIVERY_MEAL_FULL_KEY,
     PRINT_BRANDS,
     PRINT_SCENES,
     PRINT_TEMPLATES,
@@ -367,6 +368,10 @@ def create_print_job(
     )
     if body.template_key:
         template_key = body.template_key
+    # 顺丰面单（delivery_meal_full）：每个配送停靠点只打 1 张，份数仅供展示，不扩展为多份
+    # copies_mode 配置不影响此模板，避免 daily_meal_units>=2 时每次多出一张空白纸
+    if template_key == DELIVERY_MEAL_FULL_KEY:
+        copies_mode = "per_order"
     expanded = _expand_items(body.items, copies_mode)
     job = StorePrintJob(
         store_id=int(store_id),

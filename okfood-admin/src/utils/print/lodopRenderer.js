@@ -7,11 +7,11 @@ const LODOP_HTML_FONT_FACTOR = 0.82
 
 const PRINT_FONT = "'Microsoft YaHei','微软雅黑',Arial,'PingFang SC',sans-serif"
 
+/** 顺丰标准面单纸尺寸（须与实物、后端 layout 一致，避免驱动按更大页高走纸） */
+const SF_WAYBILL_PAPER_WIDTH_MM = 76
+const SF_WAYBILL_PAPER_HEIGHT_MM = 130
 /** 顺丰面单底部条码区预留高度（mm，含条码+单号文字） */
 const SF_WAYBILL_BARCODE_RESERVE_MM = 18
-/** 顺丰条码相对页底上移量（mm，1cm） */
-const SF_WAYBILL_BARCODE_LIFT_MM = 10
-
 function escapeHtml(text) {
   return String(text || '')
     .replace(/&/g, '&amp;')
@@ -61,9 +61,9 @@ function effectiveHeight(layout, fallback) {
   if (layout?.layout_style === 'enjoy_meal') {
     return Number(layout.paper_height_mm) || 50
   }
-  // 顺丰面单：始终用打印机配置的完整纸高（如 130mm），保证条码在同一页
+  // 顺丰面单：锁定标准纸高 130mm，勿回退到打印机档案误配的更大高度
   if (layout?.layout_style === 'sf_waybill') {
-    return Number(layout.paper_height_mm) || fallback
+    return Number(layout.paper_height_mm) || SF_WAYBILL_PAPER_HEIGHT_MM
   }
   const content = Number(layout.content_height_mm)
   if (Number.isFinite(content) && content > 0) return content
@@ -140,7 +140,8 @@ function layoutToHtml(layout, paperW, paperH) {
   return `<table style="width:${w}mm;height:${h}mm;border-collapse:collapse;border:none;margin:0;padding:0;"><tr><td style="padding:0;margin:0;border:none;height:${h}mm;overflow:hidden;vertical-align:top;"><div style="position:relative;width:${w}mm;height:${h}mm;overflow:hidden;color:#000;">${htmlBlocks}</div></td></tr></table>`
 }
 
-/** 将最近添加的 N 个打印项标为普通项（ItemType=0）。切勿设为 1（页眉页脚），否则多页任务会在每一页重复输出。 */
+/** 将本页前 N 个打印项标为普通项（ItemType=0）。切勿设为 1/2（页眉页脚），否则易自动生成第二页空白纸。
+ *  Lodop SET_PRINT_STYLEA(0,...) = 最近添加的项，依此类推，必须 0-based 否则会漏掉最后一个条码项。 */
 function markRecentItemsNormal(lodop, itemCount) {
   const n = Math.max(1, Math.floor(Number(itemCount) || 1))
   for (let i = 0; i < n; i += 1) {
@@ -155,18 +156,41 @@ function applyPrintOverflowMode(lodop) {
   lodop.SET_PRINT_MODE('AUTO_CREATE_CUSTOM_PAGE', 0)
 }
 
+/** 顺丰面单：强制单页输出，避免表格/条码被拆成两页（典型表现：隔一张空白） */
+function applySfWaybillSinglePage(lodop) {
+  applyPrintOverflowMode(lodop)
+  try {
+    lodop.SET_PRINT_MODE('PRINT_START_PAGE', 1)
+    lodop.SET_PRINT_MODE('PRINT_END_PAGE', 1)
+    lodop.SET_PRINT_COPIES(1, 1)
+  } catch {
+    /* 旧版 Lodop 可能不支持部分模式 */
+  }
+}
+
+/** 顺丰面单 HTML：固定整页高度并裁剪正文，禁止 ADD_PRINT_TABLE 自动续页 */
+function sfWaybillToPageHtml(layout, paperW, paperH, reserveBarcodeMm) {
+  const w = Number(paperW) || SF_WAYBILL_PAPER_WIDTH_MM
+  const h = Number(paperH) || SF_WAYBILL_PAPER_HEIGHT_MM
+  const reserve = Math.max(0, Number(reserveBarcodeMm) || 0)
+  const bodyMax = reserve > 0 ? Math.max(60, h - reserve) : h
+  const inner = sfWaybillToTableHtml(layout)
+  return (
+    `<div style="width:${w}mm;height:${h}mm;overflow:hidden;position:relative;box-sizing:border-box;margin:0;padding:0;">` +
+    `<div style="max-height:${bodyMax}mm;overflow:hidden;">${inner}</div></div>`
+  )
+}
+
 /** @returns {number} 本次新增的条码打印项数量 */
 function addSfWaybillBarcodes(lodop, layout, paperH, pad, barWidth) {
   let added = 0
   const barcodes = layout.barcodes || []
+  const paperHmm = Math.min(Number(paperH) || SF_WAYBILL_PAPER_HEIGHT_MM, SF_WAYBILL_PAPER_HEIGHT_MM)
   for (const bc of barcodes) {
     const code = String(bc.code || '').trim()
     if (!code) continue
     const heightMm = Number(bc.height_mm) || 14
-    const bottomGap = 3
-    const paperHmm = Number(paperH) || 130
-    // 绝对 Y：纸高 - 条码高 - 底边距 - 上移量（BottomMargin 字符串在部分版本无效）
-    const topMm = Math.max(0, paperHmm - heightMm - bottomGap - SF_WAYBILL_BARCODE_LIFT_MM)
+    const topMm = Math.max(0, paperHmm - heightMm - 2)
     lodop.ADD_PRINT_BARCODE(
       mmStr(topMm),
       mmStr(pad),
@@ -209,15 +233,13 @@ function addPositionedBarcodes(lodop, layout) {
 /** @returns {number} 本次新增的打印项数量 */
 function addLayoutContent(lodop, layout, paperW, paperH) {
   if (layout.layout_style === 'sf_waybill') {
-    const html = sfWaybillToTableHtml(layout)
     const pad = Math.max(2, Number(layout.margin_left_mm) || 2)
     const barWidth = paperW - pad * 2
     const hasBarcode = (layout.barcodes || []).some((b) => String(b.code || '').trim())
-    const tableHmm = hasBarcode
-      ? Math.max(80, Number(paperH) - SF_WAYBILL_BARCODE_RESERVE_MM)
-      : Number(paperH)
-    // 表格限定在上部区域，下部留给顺丰条码
-    lodop.ADD_PRINT_TABLE('0mm', '0mm', mmStr(paperW), mmStr(tableHmm), html)
+    const reserve = hasBarcode ? SF_WAYBILL_BARCODE_RESERVE_MM : 0
+    const html = sfWaybillToPageHtml(layout, paperW, paperH, reserve)
+    // 不用 ADD_PRINT_TABLE：内容略长时会自动分页，第二页常为空白（隔一张打一张）
+    lodop.ADD_PRINT_HTM('0mm', '0mm', mmStr(paperW), mmStr(paperH), html)
     let added = 1
     if (hasBarcode) {
       added += addSfWaybillBarcodes(lodop, layout, paperH, pad, barWidth)
@@ -234,11 +256,27 @@ function applyPrinterIndex(lodop, printerMeta) {
   lodop.SET_PRINTER_INDEX(printerMeta.index)
 }
 
+/** 单张 layout 对应的 Lodop 页宽/页高（mm） */
+function layoutPageSizeMm(layout, defaultW, defaultH) {
+  let lw = Number(layout?.paper_width_mm || defaultW)
+  let lh = effectiveHeight(layout, defaultH)
+  if (layout?.layout_style === 'sf_waybill') {
+    lw = Number(layout.paper_width_mm) || SF_WAYBILL_PAPER_WIDTH_MM
+    lh = Number(layout.paper_height_mm) || SF_WAYBILL_PAPER_HEIGHT_MM
+  }
+  return { lw, lh }
+}
+
 function renderOneLayout(lodop, layout, defaultW, defaultH) {
-  const lw = Number(layout.paper_width_mm || defaultW)
-  const lh = effectiveHeight(layout, defaultH)
-  lodop.SET_PRINT_PAGESIZE(1, pagesizeUnit(lw), pagesizeUnit(lh), '')
-  applyPrintOverflowMode(lodop)
+  const { lw, lh } = layoutPageSizeMm(layout, defaultW, defaultH)
+  const pw = pagesizeUnit(lw)
+  const ph = pagesizeUnit(lh)
+  lodop.SET_PRINT_PAGESIZE(1, pw, ph, '')
+  if (layout?.layout_style === 'sf_waybill') {
+    applySfWaybillSinglePage(lodop)
+  } else {
+    applyPrintOverflowMode(lodop)
+  }
   const itemCount = addLayoutContent(lodop, layout, lw, lh)
   markRecentItemsNormal(lodop, itemCount)
   return { lw, lh }
@@ -312,14 +350,17 @@ function waitForLodopPrintQueued(lodop) {
 export async function printLocalPayload(localPayload, options = {}) {
   const preview = options.preview === true
   const lodop = await loadLodop()
-  const defaultW = Number(localPayload.paper_width_mm) || 100
-  const defaultH = Number(localPayload.paper_height_mm) || 150
   const hint = (localPayload.local_printer_name_hint || '').trim()
   const layouts = localPayload.layouts || []
 
   if (!layouts.length) {
     throw new Error('打印数据为空，请检查模板配置')
   }
+  // 优先用 layout 上的纸宽/纸高，避免打印机档案仍存 100×150 时 INIT 页尺寸偏大
+  const defaultW =
+    Number(layouts[0]?.paper_width_mm) || Number(localPayload.paper_width_mm) || 100
+  const defaultH =
+    Number(layouts[0]?.paper_height_mm) || Number(localPayload.paper_height_mm) || 150
 
   let printerMeta = { matched: !hint, fallback: false, name: '', index: null }
 
@@ -346,9 +387,13 @@ export async function printLocalPayload(localPayload, options = {}) {
     const layout = layouts[i]
     const jobTitle =
       layouts.length > 1 ? `OK饭标签 ${i + 1}/${layouts.length}` : 'OK饭标签'
-    const lw = Number(layout.paper_width_mm || defaultW)
-    const lh = effectiveHeight(layout, defaultH)
-    lodop.PRINT_INITA(0, 0, mmStr(lw), mmStr(lh), jobTitle)
+    const { lw, lh } = layoutPageSizeMm(layout, defaultW, defaultH)
+    const pw = pagesizeUnit(lw)
+    const ph = pagesizeUnit(lh)
+    const initW = layout?.layout_style === 'sf_waybill' ? pw : mmStr(lw)
+    const initH = layout?.layout_style === 'sf_waybill' ? ph : mmStr(lh)
+    // 顺丰面单 INIT 与 SET_PRINT_PAGESIZE 同为 0.1mm 整数，避免 INIT 与页尺寸不一致多走纸
+    lodop.PRINT_INITA(0, 0, initW, initH, jobTitle)
     if (i === 0) {
       printerMeta = await applyPrinterHint(lodop, hint, {
         fallbackDefaultPrinter: options.fallbackDefaultPrinter === true,

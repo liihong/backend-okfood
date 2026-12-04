@@ -105,9 +105,9 @@ function openCreate() {
     brand: 'local_label',
     cloud_sn: '',
     cloud_device_key: '',
-    paper_preset: '100x150',
-    paper_width_mm: 100,
-    paper_height_mm: 150,
+    paper_preset: '76x130',
+    paper_width_mm: 76,
+    paper_height_mm: 130,
     local_printer_name_hint: '',
     margin_top_mm: 2,
     margin_left_mm: 2,
@@ -354,7 +354,7 @@ onMounted(() => {
             <el-option v-for="p in PAPER_PRESETS" :key="p.value" :label="p.label" :value="p.value" />
           </el-select>
           <p v-if="form.brand === 'local_label'" class="pm-paper-tip">
-            备餐面单推荐 100×150mm，与顺丰面单尺寸接近。
+            备餐面单请选 76×130mm（顺丰标准面单纸）；误选更大尺寸会导致多走空白纸。袋贴 75×50 请在打印设置里选「用餐愉快」模板。
           </p>
         </el-form-item>
         <div v-if="form.paper_preset === 'custom'" class="pm-size-row">
