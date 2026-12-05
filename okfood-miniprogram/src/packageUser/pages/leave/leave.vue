@@ -27,30 +27,35 @@
           <view v-if="showActiveLeaveCancelLockHint" class="leave-prep-lock-hint">
             <text class="leave-deadline-copy">{{ LEAVE_PREP_CANCEL_LOCKED_HINT }}</text>
           </view>
-          <button
+          <!-- 鸿蒙微信会吞掉 scroll-view 里原生 button 的点击，这里用 view -->
+          <view
             v-else-if="canCancelLeaveNow"
             class="btn-cancel-leave"
-            :loading="leaveActionBusy"
-            :disabled="leaveActionBusy"
-            @tap="confirmCancelAllLeave"
+            :class="{ 'is-busy': leaveActionBusy }"
+            @touchstart="onLeavePointerStart"
+            @touchmove="onLeavePointerMove"
+            @touchend="onLeavePointerEnd(confirmCancelAllLeave)"
+            @tap="onLeavePointerTap(confirmCancelAllLeave)"
           >
             取消请假
-          </button>
+          </view>
         </view>
         <view v-if="memberCardBlocked && !isOnLeaveNow" class="leave-block leave-block--deadline">
           <text class="leave-deadline-copy">尚未开卡，无法提交请假。请先购买自律卡包并开通计划。</text>
         </view>
         <view v-if="!isOnLeaveNow && !leavePrepLocked && !memberCardBlocked" class="leave-block">
           <text class="leave-h3">明天有事 · 快速请假</text>
-          <button
+          <!-- 同上：明天请假按钮不用原生 button，避免鸿蒙点击无响应 -->
+          <view
             class="btn-fast-leave"
-            :class="{ active: isTomorrowLeave }"
-            :loading="leaveActionBusy"
-            :disabled="leaveActionBusy"
-            @tap="toggleTomorrow"
+            :class="{ active: isTomorrowLeave, 'is-busy': leaveActionBusy }"
+            @touchstart="onLeavePointerStart"
+            @touchmove="onLeavePointerMove"
+            @touchend="onLeavePointerEnd(toggleTomorrow)"
+            @tap="onLeavePointerTap(toggleTomorrow)"
           >
             {{ isTomorrowLeave ? '👌 明天已请假 (点击取消)' : '明天有事，点此请假' }}
-          </button>
+          </view>
           <text class="leave-tip">* 供餐日当日 08:50 同步顺丰前可自助操作；推单配送完成前如需调整请联系客服 👌</text>
         </view>
         <view v-if="!isOnLeaveNow && !leavePrepLocked && !memberCardBlocked" class="leave-block">
@@ -65,9 +70,16 @@
               <text class="date-label">结束日期</text>
               <text class="date-val">{{ rangeEnd || '年 / 月 / 日' }}</text>
             </view>
-            <button class="btn-submit-range" :loading="leaveActionBusy" :disabled="leaveActionBusy" @tap="submitRange">
+            <view
+              class="btn-submit-range"
+              :class="{ 'is-busy': leaveActionBusy }"
+              @touchstart="onLeavePointerStart"
+              @touchmove="onLeavePointerMove"
+              @touchend="onLeavePointerEnd(submitRange)"
+              @tap="onLeavePointerTap(submitRange)"
+            >
               提交多天计划
-            </button>
+            </view>
           </view>
         </view>
       </view>
@@ -623,6 +635,63 @@ async function syncLeaveFromServer(opts = {}) {
   }
 }
 
+/**
+ * 鸿蒙微信：带下拉刷新的 scroll-view 顶部，tap 经常被手势吃掉（「明天请假」最明显）。
+ * 只在鸿蒙上用几乎没有位移的 touchend 补一次；随后的 tap 落在短窗口内则丢掉，避免提交两次。
+ */
+const leavePointer = { x: 0, y: 0, moved: false, handledAt: 0 }
+
+function isHarmonyWeixin() {
+  try {
+    const info = uni.getDeviceInfo ? uni.getDeviceInfo() : uni.getSystemInfoSync()
+    const platform = String(info && info.platform ? info.platform : '').toLowerCase()
+    const system = String(info && info.system ? info.system : '')
+    return platform === 'ohos' || platform === 'ohos_pc' || system.indexOf('HarmonyOS') >= 0
+  } catch {
+    return false
+  }
+}
+
+function leaveTouchPoint(e) {
+  const t = (e && e.touches && e.touches[0]) || (e && e.changedTouches && e.changedTouches[0])
+  if (!t) return null
+  const x = t.clientX != null ? t.clientX : t.pageX
+  const y = t.clientY != null ? t.clientY : t.pageY
+  return { x: Number(x) || 0, y: Number(y) || 0 }
+}
+
+function onLeavePointerStart(e) {
+  const p = leaveTouchPoint(e)
+  leavePointer.x = p ? p.x : 0
+  leavePointer.y = p ? p.y : 0
+  leavePointer.moved = false
+}
+
+function onLeavePointerMove(e) {
+  const p = leaveTouchPoint(e)
+  if (!p) return
+  if (Math.abs(p.x - leavePointer.x) > 12 || Math.abs(p.y - leavePointer.y) > 12) {
+    leavePointer.moved = true
+  }
+}
+
+function leavePointerRecentlyHandled() {
+  return Date.now() - leavePointer.handledAt < 350
+}
+
+function onLeavePointerEnd(action) {
+  if (!isHarmonyWeixin() || leavePointer.moved || leavePointerRecentlyHandled()) return
+  if (typeof action !== 'function') return
+  leavePointer.handledAt = Date.now()
+  action()
+}
+
+function onLeavePointerTap(action) {
+  if (typeof action !== 'function' || leavePointerRecentlyHandled()) return
+  leavePointer.handledAt = Date.now()
+  action()
+}
+
 /** 列表区域下拉刷新：与 onShow 同源拉取 /me */
 async function onLeaveRefresherRefresh() {
   refresherTriggered.value = true
@@ -887,6 +956,12 @@ async function submitRange() {
 
 .btn-cancel-leave {
   width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  line-height: 1.4;
   padding: 32rpx;
   border-radius: 40rpx;
   font-weight: 950;
@@ -894,6 +969,12 @@ async function submitRange() {
   background: #fff;
   color: $ok-slate-600;
   font-size: 28rpx;
+}
+
+.btn-cancel-leave.is-busy,
+.btn-fast-leave.is-busy,
+.btn-submit-range.is-busy {
+  opacity: 0.55;
 }
 
 .leave-h3 {
@@ -906,6 +987,12 @@ async function submitRange() {
 
 .btn-fast-leave {
   width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  line-height: 1.4;
   padding: 40rpx;
   border-radius: 40rpx;
   font-weight: 950;
@@ -966,6 +1053,12 @@ async function submitRange() {
 
 .btn-submit-range {
   width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  line-height: 1.4;
   background: $ok-sunshine-yellow;
   color: $ok-forest-green;
   padding: 36rpx;

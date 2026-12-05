@@ -3,6 +3,8 @@
 送达状态：配送到家会员与 ``delivery_logs``（DELIVERED、业务日）对齐，与骑手端任务列表一致；
 门店自提仅备餐归组，份数不计入「到家已/未送达」汇总。
 扣次后无剩余、不再满足应送 SQL 的会员，若当日已有已送达记录，仍并入本大表，避免从当日统计中消失。
+午餐/晚餐大表另并入当日已支付、未取消的单次零售：按订单地址片区分组，行上 ``order_kind=retail``。
+午晚餐运维视图、营业概览份数、日库存不读这些零售行，避免和「单次零售单独扣库存」重复计算。
 """
 
 from __future__ import annotations
@@ -1724,6 +1726,316 @@ def _sheet_member_stats(db: Session, *, store_id: int, include: bool) -> dict[st
     return _store_membership_counts(db, store_id=store_id)
 
 
+_PICKUP_GROUP_AREA = "门店自提"
+
+
+def retail_sheet_meal_period_for_view(view: str) -> str | None:
+    """午餐大表只并午餐零售（含历史空餐段）；晚餐大表只并晚餐零售。
+
+    午晚餐视图是「两餐次数都够」的运维名单，不是备餐履约表。
+    零售单不并入该视图，避免把单餐零售混进双餐人数。
+    """
+    v = (view or "").strip().lower()
+    if v == DeliverySheetView.DINNER.value:
+        return MealPeriod.DINNER.value
+    if v == DeliverySheetView.LUNCH.value:
+        return MealPeriod.LUNCH.value
+    return None
+
+
+def _single_meal_sheet_period_clause(meal_period: str):
+    """与顺丰大表聚合的餐段口径一致：晚餐只取 dinner；午餐兼容历史空值。"""
+    from app.models.single_meal_order import SingleMealOrder
+
+    if (meal_period or "").strip().lower() == MealPeriod.DINNER.value:
+        return SingleMealOrder.meal_period == MealPeriod.DINNER.value
+    return or_(
+        SingleMealOrder.meal_period == MealPeriod.LUNCH.value,
+        SingleMealOrder.meal_period.is_(None),
+        SingleMealOrder.meal_period == "",
+    )
+
+
+def _phone_digits_contain(phone: str | None, phone_hint: str | None) -> bool:
+    """与 ``_filter_members_by_phone_hint`` 同一规则：只比数字，可输后四位或完整号码。"""
+    needle = re.sub(r"\D", "", (phone_hint or "").strip())
+    if not needle:
+        return True
+    hay = re.sub(r"\D", "", (phone or "").strip())
+    return needle in hay
+
+
+@dataclass(frozen=True)
+class _RetailSheetLine:
+    """大表上的一笔单次零售。到家按片区成点，自提并进门店自提。"""
+
+    order_id: int
+    member_id: int
+    name: str
+    phone: str
+    quantity: int
+    is_delivered: bool
+    store_pickup: bool
+    area: str
+    address_line: str
+    remarks: str | None
+    dish_title: str
+    area_issue: bool
+    missing_coords: bool
+    sf_order_id: str | None
+
+
+def _load_retail_sheet_lines(
+    db: Session,
+    *,
+    delivery_date: date,
+    store_id: int,
+    tenant_id: int,
+    meal_period: str,
+    area_name: str | None,
+    phone: str | None,
+    known_ids: set[int],
+    known_names: set[str],
+) -> list[_RetailSheetLine]:
+    """当日已支付、未取消的单次零售。未支付和已退款不占备餐。
+
+    片区优先用订单地址上的配送区域，没有地址时用下单时写入的 routing_area。
+    片区筛选只限制到家单；门店自提与订阅自提一样，不按片区丢掉。
+    """
+    from app.models.menu_dish import MenuDish
+    from app.models.single_meal_order import SingleMealOrder
+
+    rows = db.execute(
+        select(SingleMealOrder, Member, MemberAddress, MenuDish)
+        .join(Member, Member.id == SingleMealOrder.member_id)
+        .outerjoin(MemberAddress, MemberAddress.id == SingleMealOrder.member_address_id)
+        .outerjoin(MenuDish, MenuDish.id == SingleMealOrder.dish_id)
+        .where(
+            SingleMealOrder.store_id == int(store_id),
+            SingleMealOrder.tenant_id == int(tenant_id),
+            SingleMealOrder.delivery_date == delivery_date,
+            SingleMealOrder.pay_status == "已支付",
+            SingleMealOrder.fulfillment_status != "cancelled",
+            Member.deleted_at.is_(None),
+            _single_meal_sheet_period_clause(meal_period),
+        )
+    ).all()
+    region_ids = {
+        int(addr.delivery_region_id)
+        for _order, _member, addr, _dish in rows
+        if addr is not None and addr.delivery_region_id is not None
+    }
+    id_to_name = delivery_region_name_map(db, region_ids, tenant_id=int(tenant_id))
+    area_filter = (area_name or "").strip()
+    lines: list[_RetailSheetLine] = []
+    for order, member, addr, dish in rows:
+        phone_text = (member.phone or "").strip()
+        if not _phone_digits_contain(phone_text, phone):
+            continue
+        store_pickup = bool(order.store_pickup)
+        if addr is not None:
+            resolved = _resolve_delivery_line(addr, id_to_name)
+            area = resolved.area
+            address_line = resolved.address_line
+            area_issue = _member_area_issue(addr, known_ids)
+        else:
+            area = (order.routing_area or "").strip() or UNASSIGNED_DELIVERY_AREA
+            if area == UNASSIGNED_DELIVERY_AREA:
+                address_line = "（未设置配送地址）"
+            else:
+                address_line = f"{area} （订单未关联地址）"
+            area_issue = _area_needs_attention(area, known_names)
+        if area_filter and not store_pickup and area != area_filter:
+            continue
+        title = ((dish.name if dish is not None else None) or order.dish_name or "").strip() or "餐品"
+        qty = max(1, int(order.quantity or 1))
+        delivered = str(order.fulfillment_status or "").strip().lower() == "delivered"
+        sf_no = (order.sf_order_id or "").strip() or None
+        lines.append(
+            _RetailSheetLine(
+                order_id=int(order.id),
+                member_id=int(member.id),
+                name=(member.name or "").strip() or "会员",
+                phone=phone_text,
+                quantity=qty,
+                is_delivered=delivered,
+                store_pickup=store_pickup,
+                area=_PICKUP_GROUP_AREA if store_pickup else area,
+                address_line="门店自提（到店取餐）" if store_pickup else address_line,
+                remarks=_member_line_remarks(member, addr),
+                dish_title=title,
+                area_issue=False if store_pickup else area_issue,
+                missing_coords=False if store_pickup else not _address_has_valid_coords(addr),
+                sf_order_id=sf_no,
+            )
+        )
+    lines.sort(key=lambda x: (x.is_delivered, x.area, x.phone, x.order_id))
+    return lines
+
+
+def _retail_member_out(line: _RetailSheetLine) -> DeliverySheetMemberOut:
+    """零售行：份数用订单数量，不读订阅余额，避免和扣次混在一起。"""
+    return DeliverySheetMemberOut(
+        member_id=int(line.member_id),
+        phone=line.phone,
+        name=line.name,
+        plan_type=None,
+        meal_scope="零售",
+        card_kind_label=None,
+        daily_meal_units=int(line.quantity),
+        balance=0,
+        meal_quota_total=0,
+        remarks=line.remarks,
+        area_issue=bool(line.area_issue),
+        missing_coords=bool(line.missing_coords),
+        is_delivered=bool(line.is_delivered),
+        order_kind="retail",
+        retail_order_id=int(line.order_id),
+        retail_dish_title=line.dish_title,
+    )
+
+
+def _retail_home_stop(line: _RetailSheetLine, known_names: set[str]) -> DeliverySheetStopOut:
+    """一笔到家零售一个停靠点。stop_id 用零售推单同款，避免和订阅停靠点撞键。"""
+    member = _retail_member_out(line)
+    meals = int(member.daily_meal_units)
+    delivered = meals if member.is_delivered else 0
+    dish = (line.dish_title or "餐品").strip() or "餐品"
+    dish_note = f"{dish}×{meals}"
+    extra = (line.remarks or "").strip()
+    combined = f"{dish_note}；{extra}" if extra else dish_note
+    stop_area_issue = bool(member.area_issue) or _area_needs_attention(line.area, known_names)
+    return DeliverySheetStopOut(
+        meal_count=meals,
+        pending_meal_count=meals - delivered,
+        delivered_meal_count=delivered,
+        address_line=line.address_line,
+        area=line.area,
+        stop_id=f"retail-smo-{int(line.order_id)}",
+        sf_order_id=line.sf_order_id,
+        members=[member],
+        remarks_combined=combined,
+        has_area_issue=stop_area_issue,
+        sf_push_failed=False,
+    )
+
+
+def _sorted_sheet_stops(stops: list[DeliverySheetStopOut]) -> list[DeliverySheetStopOut]:
+    """与订阅停靠点相同：待送在上，已送达在下。"""
+    return sorted(
+        stops,
+        key=lambda s: (
+            0 if (s.pending_meal_count or 0) > 0 else 1,
+            (s.address_line or "").casefold(),
+            (s.members[0].phone or "") if s.members else "",
+            (s.area or "").casefold(),
+        ),
+    )
+
+
+def _group_from_stops(
+    area_name: str,
+    stops: list[DeliverySheetStopOut],
+    known_names: set[str],
+) -> DeliverySheetGroupOut:
+    ordered = _sorted_sheet_stops(stops)
+    meal_total = sum(int(s.meal_count) for s in ordered)
+    group_pending = sum(int(s.pending_meal_count) for s in ordered)
+    group_delivered = sum(int(s.delivered_meal_count) for s in ordered)
+    if area_name == _PICKUP_GROUP_AREA:
+        group_issue = False
+    else:
+        group_issue = any(s.has_area_issue for s in ordered) or _area_needs_attention(area_name, known_names)
+    group_sf_issue = any(
+        bool(s.sf_push_failed) or any(bool(m.missing_coords) for m in s.members) for s in ordered
+    )
+    return DeliverySheetGroupOut(
+        area=area_name,
+        stops=ordered,
+        stop_count=len(ordered),
+        meal_total=meal_total,
+        pending_meal_total=group_pending,
+        delivered_meal_total=group_delivered,
+        has_area_issue=group_issue,
+        has_sf_push_issue=group_sf_issue,
+    )
+
+
+def _pickup_group_with_members(members: list[DeliverySheetMemberOut]) -> DeliverySheetGroupOut:
+    """门店自提仍是一个停靠点，订阅会员和零售自提排在同一点里。"""
+    ordered = sorted(
+        members,
+        key=lambda m: (
+            bool(m.is_delivered),
+            m.phone or "",
+            int(m.retail_order_id or 0),
+            int(m.member_id),
+        ),
+    )
+    meals = sum(int(m.daily_meal_units) for m in ordered)
+    delivered = sum(int(m.daily_meal_units) for m in ordered if m.is_delivered)
+    pending = meals - delivered
+    return DeliverySheetGroupOut(
+        area=_PICKUP_GROUP_AREA,
+        stops=[
+            DeliverySheetStopOut(
+                meal_count=meals,
+                pending_meal_count=pending,
+                delivered_meal_count=delivered,
+                address_line="门店自提（到店取餐）",
+                area=_PICKUP_GROUP_AREA,
+                members=ordered,
+                remarks_combined=None,
+                has_area_issue=False,
+            )
+        ],
+        stop_count=1,
+        meal_total=meals,
+        pending_meal_total=pending,
+        delivered_meal_total=delivered,
+        has_area_issue=False,
+    )
+
+
+def merge_retail_lines_into_delivery_groups(
+    groups: list[DeliverySheetGroupOut],
+    lines: list[_RetailSheetLine],
+    known_names: set[str],
+) -> list[DeliverySheetGroupOut]:
+    """把零售行并进已有片区。没有零售时原样返回，不改订阅分组顺序。
+
+    到家零售追加为独立停靠点，方便和订阅行区分；自提零售并进「门店自提」。
+    片区名称排序，门店自提保持在最后。营业概览 metrics 不走这里。
+    """
+    if not lines:
+        return groups
+    home_groups = [g for g in groups if g.area != _PICKUP_GROUP_AREA]
+    pickup_groups = [g for g in groups if g.area == _PICKUP_GROUP_AREA]
+    by_area: dict[str, DeliverySheetGroupOut] = {g.area: g for g in home_groups}
+    buckets: dict[str, list[_RetailSheetLine]] = defaultdict(list)
+    pickup_lines: list[_RetailSheetLine] = []
+    for line in lines:
+        if line.store_pickup:
+            pickup_lines.append(line)
+        else:
+            buckets[line.area or UNASSIGNED_DELIVERY_AREA].append(line)
+    for area_name, area_lines in buckets.items():
+        existing = by_area.get(area_name)
+        stops = list(existing.stops) if existing is not None else []
+        for line in area_lines:
+            stops.append(_retail_home_stop(line, known_names))
+        by_area[area_name] = _group_from_stops(area_name, stops, known_names)
+    home_out = [by_area[name] for name in sorted(by_area.keys())]
+    if not pickup_lines:
+        return home_out + pickup_groups
+    existing_members: list[DeliverySheetMemberOut] = []
+    if pickup_groups:
+        for stop in pickup_groups[0].stops:
+            existing_members.extend(stop.members)
+    existing_members.extend(_retail_member_out(line) for line in pickup_lines)
+    return home_out + [_pickup_group_with_members(existing_members)]
+
+
 def build_delivery_sheet(
     db: Session,
     *,
@@ -1737,7 +2049,8 @@ def build_delivery_sheet(
     """
     配送大表。sheet_view：lunch（默认）/ dinner / lunch_dinner。
     午餐、晚餐是否进表看该餐剩余次数和暂停、请假，不看开卡工单餐段。
-    午晚餐视图是两餐次数都够的运维名单，不单独推顺丰。
+    午晚餐视图是两餐次数都够的运维名单，不单独推顺丰，也不并入零售单。
+    午餐大表只加午餐零售，晚餐大表只加晚餐零售；份数进片区合计和今日需备单量。
     """
     view = (sheet_view or DeliverySheetView.LUNCH.value).strip().lower()
     if view == DeliverySheetView.DINNER.value:
@@ -2040,6 +2353,24 @@ def build_delivery_sheet(
                 delivered_meal_total=pu_delivered,
                 has_area_issue=False,
             )
+        )
+
+    # 零售只进当前餐段的履约大表。顺丰推单仍走自己的单次单查询，这里不改推单名单。
+    retail_period = retail_sheet_meal_period_for_view(view)
+    if retail_period is not None:
+        retail_lines = _load_retail_sheet_lines(
+            db,
+            delivery_date=d,
+            store_id=sid,
+            tenant_id=tid,
+            meal_period=retail_period,
+            area_name=(area or "").strip() or None,
+            phone=ph or None,
+            known_ids=known_ids,
+            known_names=known_names,
+        )
+        groups_out = merge_retail_lines_into_delivery_groups(
+            groups_out, retail_lines, known_names
         )
 
     home_pending = sum(g.pending_meal_total for g in groups_out if g.area != "门店自提")

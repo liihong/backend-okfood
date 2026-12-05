@@ -184,7 +184,7 @@ const deliveryDateQuery = ref(todayShanghaiStr())
 
 const sheetToday = ref(emptySheet())
 const loading = ref(false)
-/** 正在提交人工标记的 member_id，用于防重复点按 */
+/** 正在提交人工标记的行键：订阅 m:{会员id}，零售 r:{订单id} */
 const markingMemberId = ref(null)
 /** 导出 Excel 时并行拉取午餐、晚餐两张大表，避免连点重复请求 */
 const exportBusy = ref(false)
@@ -320,7 +320,7 @@ const homeDeliveryStopCount = computed(() => {
   return n
 })
 
-/** 需备单量 = 到家待送达 + 已送达 + 门店自提。自提芯片仍单独展示自提份数。 */
+/** 需备单量 = 到家待送达 + 已送达 + 门店自提。后端已把本餐段零售份数算进这三项。 */
 const sheetPrepMealTotal = computed(
   () =>
     (Number(sheetToday.value.home_pending_meal_total) || 0) +
@@ -490,14 +490,26 @@ async function fetchDeliverySheetForExport(view, deliveryDate, phone) {
  * 把大表拆成会员行，保留片区顺序。同一会员只保留第一次出现。
  * @param {object | null | undefined} sheet
  */
+/** 导出行键：订阅按会员，零售按订单。同一人既有订阅又有零售时拆成两行。 */
+function sheetExportEntryId(member) {
+  if (member?.order_kind === 'retail' && Number(member.retail_order_id) > 0) {
+    return `retail:${Number(member.retail_order_id)}`
+  }
+  return `sub:${Number(member?.member_id)}`
+}
+
 function sheetExportEntries(sheet) {
   const entries = []
   const seen = new Set()
   for (const st of flatStopsForSheet(sheet || {})) {
     const isPickup = st.groupArea === '门店自提'
     for (const m of st.members || []) {
-      const id = Number(m.member_id)
-      if (!Number.isFinite(id) || id <= 0 || seen.has(id)) continue
+      const retail = m?.order_kind === 'retail'
+      const memberId = Number(m.member_id)
+      if (!retail && (!Number.isFinite(memberId) || memberId <= 0)) continue
+      if (retail && !(Number(m.retail_order_id) > 0)) continue
+      const id = sheetExportEntryId(m)
+      if (seen.has(id)) continue
       seen.add(id)
       entries.push({ id, stop: st, member: m, isPickup })
     }
@@ -780,8 +792,19 @@ onMounted(() => {
   if (adminAccessToken.value) fetchSheet()
 })
 
-function markBusy(memberId) {
-  return batchMarking.value || (markingMemberId.value != null && Number(markingMemberId.value) === Number(memberId))
+/** 零售行走单次订单完成接口，不能拿会员 id 去扣订阅次数。 */
+function isRetailSheetMember(member) {
+  return member?.order_kind === 'retail' && Number(member.retail_order_id) > 0
+}
+
+function rowMarkKey(member) {
+  if (isRetailSheetMember(member)) return `r:${Number(member.retail_order_id)}`
+  return `m:${Number(member?.member_id)}`
+}
+
+function markBusy(member) {
+  const key = member && typeof member === 'object' ? rowMarkKey(member) : `m:${Number(member)}`
+  return batchMarking.value || (markingMemberId.value != null && markingMemberId.value === key)
 }
 
 /** el-table row-key：到家按停靠点 id（同址多会员拆开后地址不再唯一） */
@@ -824,17 +847,23 @@ async function markSelectedStopsDelivered() {
   if (batchMarking.value || !selectedGroup.value) return
   const kind = selectedGroup.value.area === '门店自提' ? 'pickup' : 'home'
   const pendingIds = []
+  const pendingRetailIds = []
   for (const st of selectedDeliveryStops.value) {
     for (const m of st.members || []) {
-      if (!m.is_delivered) pendingIds.push(m.member_id)
+      if (m.is_delivered) continue
+      if (isRetailSheetMember(m)) pendingRetailIds.push(Number(m.retail_order_id))
+      else pendingIds.push(m.member_id)
     }
   }
-  if (!pendingIds.length) {
-    showToast('所选行中没有待标记的会员', 'info')
+  if (!pendingIds.length && !pendingRetailIds.length) {
+    showToast('所选行中没有待标记的记录', 'info')
     return
   }
   const stopCount = selectedDeliveryStops.value.length
-  const tip = `即将批量标记 ${pendingIds.length} 位会员（${stopCount} 个配送点）。人数较多时服务器需逐条处理，反馈可能较慢，请勿关闭页面直至完成。确定继续？`
+  const parts = []
+  if (pendingIds.length) parts.push(`${pendingIds.length} 位会员`)
+  if (pendingRetailIds.length) parts.push(`${pendingRetailIds.length} 笔零售单`)
+  const tip = `即将批量标记 ${parts.join('、')}（${stopCount} 个配送点）。人数较多时服务器需逐条处理，反馈可能较慢，请勿关闭页面直至完成。确定继续？`
   if (!window.confirm(tip)) return
   const mealPeriod = deliveryMarkMealPeriod(sheetView.value)
   batchMarking.value = true
@@ -855,7 +884,14 @@ async function markSelectedStopsDelivered() {
         { auth: true }
       )
     }
-    showToast(`已标记 ${pendingIds.length} 位会员`, 'success')
+    for (const orderId of pendingRetailIds) {
+      await apiJson(
+        `/api/admin/orders/single-meals/${orderId}/mark-delivered`,
+        { method: 'POST' },
+        { auth: true },
+      )
+    }
+    showToast(`已标记 ${pendingIds.length + pendingRetailIds.length} 条`, 'success')
     clearDeliverySelection()
     await fetchSheet()
   } catch (e) {
@@ -974,25 +1010,35 @@ async function submitSfPush() {
   }
 }
 
-async function markDelivery(memberId, kind) {
+async function markDelivery(member, kind) {
   if (batchMarking.value || markingMemberId.value != null) return
+  const retail = isRetailSheetMember(member)
+  const memberId = Number(member?.member_id)
   const d0 = String(sheetToday.value.delivery_date || deliveryDateQuery.value || todayShanghaiStr()).trim()
   const mealPeriod = deliveryMarkMealPeriod(sheetView.value)
-  markingMemberId.value = memberId
+  markingMemberId.value = rowMarkKey(member)
   try {
-    await apiJson(
-      '/api/admin/delivery-mark',
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          member_id: Number(memberId),
-          delivery_date: d0,
-          kind,
-          meal_period: mealPeriod,
-        }),
-      },
-      { auth: true }
-    )
+    if (retail) {
+      await apiJson(
+        `/api/admin/orders/single-meals/${Number(member.retail_order_id)}/mark-delivered`,
+        { method: 'POST' },
+        { auth: true },
+      )
+    } else {
+      await apiJson(
+        '/api/admin/delivery-mark',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            member_id: memberId,
+            delivery_date: d0,
+            kind,
+            meal_period: mealPeriod,
+          }),
+        },
+        { auth: true }
+      )
+    }
     showToast('已标记', 'success')
     await fetchSheet()
   } catch (e) {
@@ -1555,7 +1601,7 @@ async function reinstatePhoneToSheet() {
                       <span class="delivery-batch-bar__pulse" aria-hidden="true" />
                       <span class="delivery-batch-bar__hint">
                         勾选配送列表，可对选中停靠点批量标记；待标记
-                        <strong>{{ batchPendingMemberCount }}</strong> 位会员
+                        <strong>{{ batchPendingMemberCount }}</strong> 条
                       </span>
                     </div>
                     <div v-if="batchMarking" class="delivery-batch-bar__busy" role="status" aria-live="polite">
@@ -1679,6 +1725,7 @@ async function reinstatePhoneToSheet() {
                       >
                         <div class="contact-line__head">
                           <span class="t-name">{{ m.name }}</span>
+                          <span v-if="m.order_kind === 'retail'" class="member-retail-tag">零售</span>
                           <span class="delivery-status-tag" :class="deliveryMemberStatusClass(selectedGroup, m)">
                             {{ deliveryMemberStatusLabel(selectedGroup, m) }}
                           </span>
@@ -1687,6 +1734,12 @@ async function reinstatePhoneToSheet() {
                           <span v-else-if="st.sf_push_failed" class="member-sf-fail-tag">顺丰推单失败</span>
                         </div>
                         <span class="t-sub">{{ m.phone }}</span>
+                        <span
+                          v-if="m.order_kind === 'retail' && selectedGroup?.area === '门店自提' && m.retail_dish_title"
+                          class="t-sub"
+                        >
+                          {{ m.retail_dish_title }} ×{{ m.daily_meal_units || 1 }}
+                        </span>
                       </div>
                     </template>
                   </el-table-column>
@@ -1707,11 +1760,11 @@ async function reinstatePhoneToSheet() {
                           v-if="!m.is_delivered"
                           type="button"
                           class="btn-delivery-mark"
-                          :disabled="markBusy(m.member_id) || loading || batchMarking"
-                          @click="markDelivery(m.member_id, selectedGroup?.area === '门店自提' ? 'pickup' : 'home')"
+                          :disabled="markBusy(m) || loading || batchMarking"
+                          @click="markDelivery(m, selectedGroup?.area === '门店自提' ? 'pickup' : 'home')"
                         >
                           {{
-                            markBusy(m.member_id)
+                            markBusy(m)
                               ? '提交中'
                               : selectedGroup?.area === '门店自提'
                                 ? '自提完成'
@@ -2829,6 +2882,18 @@ async function reinstatePhoneToSheet() {
 
 .contact-line--area-warn .t-name {
   color: #c2410c;
+}
+
+.member-retail-tag {
+  display: inline-block;
+  margin: 0;
+  font-size: 9px;
+  font-weight: 900;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #ede9fe;
+  color: #6d28d9;
+  vertical-align: middle;
 }
 
 .member-area-tag {

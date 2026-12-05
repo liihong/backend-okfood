@@ -66,6 +66,7 @@ export function buildDeliveryLabelItems(
       const prepOrderNo = formatDeliveryPrepOrderNo(region, seq, regionCodeByName)
       const phone = m.phone != null ? String(m.phone) : ''
       const remark = m.remarks != null ? String(m.remarks) : ''
+      const isRetail = m.order_kind === 'retail'
       out.push({
         region,
         store_name: store,
@@ -74,17 +75,17 @@ export function buildDeliveryLabelItems(
         phone_tail: phone.length >= 4 ? phone.slice(-4) : phone,
         phone_masked: maskPhone(phone),
         plan_type: m.plan_type != null ? String(m.plan_type) : '',
-        meal_category: buildMealCategory(m),
+        meal_category: isRetail ? '零售' : buildMealCategory(m),
         units: Number(m.daily_meal_units) || 1,
         remark,
         delivery_date: deliveryDate,
         route_seq: isPickup ? pickupMemberSeq : (st.stopIndex ?? null),
         shop_order_id: isPickup ? '' : (st.shop_order_id != null ? String(st.shop_order_id) : ''),
         sf_order_id: isPickup ? '' : (st.sf_order_id != null ? String(st.sf_order_id) : ''),
-        product_title: '',
+        product_title: isRetail ? String(m.retail_dish_title || '') : '',
         order_no: prepOrderNo,
         store_pickup: isPickup || m.store_pickup === true,
-        order_kind: 'delivery',
+        order_kind: isRetail ? 'retail' : 'delivery',
       })
     }
   }

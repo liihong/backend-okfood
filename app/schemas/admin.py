@@ -1266,6 +1266,18 @@ class DeliverySheetMemberOut(BaseModel):
         False,
         description="该业务日 delivery_logs 为已送达（骑手或管理员手标；门店自提同口径）",
     )
+    order_kind: Literal["subscription", "retail"] = Field(
+        "subscription",
+        description="subscription=订阅配送；retail=单次零售。默认订阅，旧客户端可忽略",
+    )
+    retail_order_id: int | None = Field(
+        None,
+        description="单次零售订单 id。订阅行为空，标记完成时走零售接口，不扣订阅次数",
+    )
+    retail_dish_title: str | None = Field(
+        None,
+        description="零售餐品名。订阅行为空",
+    )
 
 
 class AdminDeliveryMarkIn(BaseModel):

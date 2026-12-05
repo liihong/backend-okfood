@@ -470,6 +470,9 @@ def member_ids_from_delivery_sheet(sheet: DeliverySheetOut) -> dict[int, GiftCou
             addr = str(stop.address_line or "")
             stop_area = str(stop.area or area)
             for mem in stop.members or []:
+                # 零售行不是订阅应送会员。礼品券仍只跟订阅大表，避免单次点餐客户被算进当日应送。
+                if (getattr(mem, "order_kind", None) or "subscription") == "retail":
+                    continue
                 mid = int(mem.member_id)
                 by_id[mid] = GiftCouponTodayRowOut(
                     entitlement_id=0,
