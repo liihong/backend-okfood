@@ -43,6 +43,7 @@ const douyinResult = ref(null)
 
 // —— 手动建单 ——
 const products = ref([])
+const categories = ref([])
 const productsLoading = ref(false)
 const manualSubmitting = ref(false)
 const memberAddresses = ref([])
@@ -136,6 +137,26 @@ function productCoverUrl(p) {
   return dishImageDisplayUrl(p?.cover_image_url)
 }
 
+/** 按分类分组的商品列表，用于 el-option-group */
+const productsByCategory = computed(() => {
+  const groups = new Map()
+  for (const cat of categories.value) {
+    groups.set(Number(cat.id), { id: Number(cat.id), name: cat.name, products: [] })
+  }
+  const uncategorized = { id: null, name: '未分类', products: [] }
+  for (const p of products.value) {
+    const catId = p.category_id != null ? Number(p.category_id) : null
+    if (catId != null && groups.has(catId)) {
+      groups.get(catId).products.push(p)
+    } else {
+      uncategorized.products.push(p)
+    }
+  }
+  const result = [...groups.values()].filter((g) => g.products.length > 0)
+  if (uncategorized.products.length > 0) result.push(uncategorized)
+  return result
+})
+
 const selectedProduct = computed(() => {
   const id = manualItems.value[0]?.retail_product_id
   if (id == null) return null
@@ -149,6 +170,8 @@ function resetForm() {
   memberPreview.value = null
   douyinCode.value = ''
   douyinResult.value = null
+  products.value = []
+  categories.value = []
   manualForm.value = {
     store_pickup: false,
     member_address_id: null,
@@ -201,23 +224,28 @@ async function loadProducts() {
   if (!adminAccessToken.value) return
   productsLoading.value = true
   try {
-    const [data, spuData] = await Promise.all([
-      apiJson(
-        `/api/admin/catalog/retail-products?store_id=${props.storeId}&shelf_only=true`,
-        {},
-        { auth: true },
-      ),
-      // SKU 列表没有封面，封面在商品（SPU）上
+    const [data, spuData, catData] = await Promise.all([
+      apiJson(`/api/admin/catalog/retail-products?store_id=${props.storeId}`, {}, { auth: true }),
       apiJson(`/api/admin/catalog/retail-spus?store_id=${props.storeId}`, {}, { auth: true }).catch(() => []),
+      apiJson(`/api/admin/catalog/retail-categories?store_id=${props.storeId}`, {}, { auth: true }).catch(() => []),
     ])
-    const coverBySpu = new Map(
-      (Array.isArray(spuData) ? spuData : []).map((spu) => [Number(spu.id), spu.cover_image_url || '']),
+    const spus = Array.isArray(spuData) ? spuData : []
+    const coverBySpu = new Map(spus.map((spu) => [Number(spu.id), spu.cover_image_url || '']))
+    const categoryBySpu = new Map(
+      spus.map((spu) => [Number(spu.id), spu.category_id != null ? Number(spu.category_id) : null]),
     )
+    categories.value = (Array.isArray(catData) ? catData : []).slice().sort((a, b) => a.sort_order - b.sort_order)
+    const catNameById = new Map(categories.value.map((c) => [Number(c.id), c.name || '']))
     const rows = Array.isArray(data) ? data : []
-    products.value = rows.map((row) => ({
-      ...row,
-      cover_image_url: row.cover_image_url || coverBySpu.get(Number(row.spu_id)) || '',
-    }))
+    products.value = rows.map((row) => {
+      const catId = categoryBySpu.get(Number(row.spu_id)) ?? null
+      return {
+        ...row,
+        cover_image_url: row.cover_image_url || coverBySpu.get(Number(row.spu_id)) || '',
+        category_id: catId,
+        category_name: catId != null ? (catNameById.get(catId) ?? '未分类') : '未分类',
+      }
+    })
     if (products.value.length > 0 && manualItems.value[0] && manualItems.value[0].retail_product_id == null) {
       manualItems.value[0].retail_product_id = Number(products.value[0].id)
     }
@@ -521,18 +549,25 @@ const dialogWide = computed(
                     class="retail-manual-order-select"
                     popper-class="retail-manual-product-popper"
                   >
-                    <el-option
-                      v-for="p in products"
-                      :key="p.id"
-                      :label="productOptionLabel(p)"
-                      :value="Number(p.id)"
+                    <el-option-group
+                      v-for="cat in productsByCategory"
+                      :key="cat.id ?? 'uncategorized'"
+                      :label="cat.name"
                     >
-                      <span class="retail-manual-option">
-                        <img v-if="productCoverUrl(p)" :src="productCoverUrl(p)" alt="" />
-                        <span v-else class="retail-manual-option-ph" />
-                        <span class="retail-manual-option-text">{{ productOptionLabel(p) }}</span>
-                      </span>
-                    </el-option>
+                      <el-option
+                        v-for="p in cat.products"
+                        :key="p.id"
+                        :label="productOptionLabel(p)"
+                        :value="Number(p.id)"
+                      >
+                        <span class="retail-manual-option">
+                          <img v-if="productCoverUrl(p)" :src="productCoverUrl(p)" alt="" />
+                          <span v-else class="retail-manual-option-ph" />
+                          <span class="retail-manual-option-text">{{ productOptionLabel(p) }}</span>
+                          <span v-if="!p.is_on_shelf" class="retail-manual-option-tag">未上架</span>
+                        </span>
+                      </el-option>
+                    </el-option-group>
                   </el-select>
                   <el-input-number v-model="row.quantity" :min="1" :max="50" />
                   <el-button v-if="manualItems.length > 1" link type="danger" @click="removeManualItemRow(idx)">
@@ -542,7 +577,7 @@ const dialogWide = computed(
                 <el-button class="retail-manual-add" link type="primary" @click="addManualItemRow">
                   + 添加商品
                 </el-button>
-                <p v-if="!productsLoading && !products.length" class="retail-manual-order-tip is-warn">暂无在架商品</p>
+                <p v-if="!productsLoading && !products.length" class="retail-manual-order-tip is-warn">暂无商品</p>
               </div>
             </el-form-item>
 
@@ -809,10 +844,23 @@ const dialogWide = computed(
 }
 
 .retail-manual-option-text {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.retail-manual-option-tag {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: #92400e;
+  background: #fef3c7;
+  border: 1px solid #fcd34d;
 }
 
 .retail-manual-add {
