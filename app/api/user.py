@@ -120,7 +120,10 @@ from app.services.order.single_meal_order_service import (
     sync_single_meal_from_wechat_or_raise,
 )
 
-from app.services.shared.store_config_service import get_member_card_prices_extended
+from app.services.shared.store_config_service import (
+    get_member_card_prices_extended,
+    is_address_region_limit_enabled,
+)
 
 from app.services.member.member_renew_subscribe_service import grant_renew_remind_quota
 
@@ -403,8 +406,14 @@ def check_delivery_region_me(
     db: SessionDep,
     auth: MemberAuthScope = Depends(member_auth_scope),
 ):
-    """地图选点是否落在启用配送片区内：命中返回片区 id/名称；未命中 in_region=false。"""
+    """地图选点是否落在启用配送片区内：命中返回片区 id/名称；未命中 in_region=false。
+
+    门店关闭地址范围限制时直接视为在范围内，小程序不再拦截选点。
+    """
     _ = request
+    if not is_address_region_limit_enabled(db, int(auth.store_id)):
+        payload = DeliveryRegionCheckOut(in_region=True, delivery_region_id=None, region_name=None)
+        return success(data=dump_model(payload), msg="校验完成")
     in_region, rid, name = check_coords_in_delivery_region(
         db,
         float(body.location.lng),

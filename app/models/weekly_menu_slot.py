@@ -30,6 +30,9 @@ class WeeklyMenuSlot(Base):
     paired_drink_id: Mapped[int | None] = mapped_column(
         BigInteger, nullable=True, comment="随餐饮，menu_drink.id，可空"
     )
+    staple_id: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True, comment="主食，menu_staple.id，按每天餐次设置，可空"
+    )
     total_stock: Mapped[int | None] = mapped_column(
         Integer, nullable=True, default=None, comment="日总份(含订阅与单次)；NULL=未配置(单次卡不可售)"
     )

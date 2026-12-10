@@ -137,6 +137,11 @@ class WeeklySlotAssignIn(BaseModel):
         ge=1,
         description="随餐饮：饮品库 id。不传表示不改；传 null 表示这一餐不配饮",
     )
+    staple_id: int | None = Field(
+        default=None,
+        ge=1,
+        description="主食：主食库 id。不传表示不改；传 null 表示这一餐不配主食",
+    )
     meal_period: str = Field(
         "lunch",
         description="lunch=午餐槽；dinner=晚餐槽（写入时必填且不可混用）",
@@ -239,6 +244,10 @@ class StoreConfigOut(BaseModel):
         False,
         description="同地址不同会员是否合并为一单推顺丰；关=一名会员一单（默认），开=同址合并、扣一份配送费",
     )
+    address_region_limit_enabled: bool = Field(
+        True,
+        description="小程序选收货地址是否必须落在地图圈定的配送片区内；默认限制",
+    )
     sf_retail_push_shop_id: str | None = Field(
         None,
         max_length=64,
@@ -321,6 +330,10 @@ class StoreConfigUpdateIn(BaseModel):
     sf_merge_same_address_push: bool | None = Field(
         None,
         description="同地址是否合并推顺丰；不传表示不修改",
+    )
+    address_region_limit_enabled: bool | None = Field(
+        None,
+        description="选地址是否限制在配送片区内；不传表示不修改",
     )
     sf_retail_push_shop_id: str | None = Field(
         None,
@@ -549,7 +562,7 @@ class MemberAdminOut(BaseModel):
 class MemberListStatsOut(BaseModel):
     """会员档案库顶栏统计：与列表 validity 筛选一致。"""
 
-    total: int = Field(..., ge=0, description="周/月卡档案总户数")
+    total: int = Field(..., ge=0, description="周/月/次卡档案总户数（不含未标注套餐）")
     active: int = Field(..., ge=0, description="生效中：balance>0")
     expired: int = Field(..., ge=0, description="已过期：次数用尽且未退卡")
     refunded: int = Field(..., ge=0, description="已退款：membership_refunded_at 非空")
@@ -610,7 +623,7 @@ class MemberRenewPendingStatsOut(BaseModel):
 class MemberAnalyticsOut(BaseModel):
     """会员运营分析：档案库口径 + 周/月卡结构 + 续卡率 + 运营状态分布。"""
 
-    total: int = Field(..., ge=0, description="周/月卡档案总户数")
+    total: int = Field(..., ge=0, description="周/月/次卡档案总户数（不含未标注套餐）")
     active: int = Field(..., ge=0, description="生效中：balance>0")
     expired: int = Field(..., ge=0, description="已过期：次数用尽且未退卡")
     refunded: int = Field(..., ge=0, description="已退款")

@@ -97,6 +97,8 @@ def _store_out_from_row(st: Store) -> StoreConfigOut:
         sf_nightly_auto_push_enabled=bool(getattr(st, "sf_nightly_auto_push_enabled", False)),
         # 缺省 False：现网按会员拆单；仅门店显式开启才同址合并
         sf_merge_same_address_push=bool(getattr(st, "sf_merge_same_address_push", False)),
+        # 缺省 True：未补列或旧数据仍按配送片区限制选地址
+        address_region_limit_enabled=bool(getattr(st, "address_region_limit_enabled", True)),
         sf_retail_push_shop_id=(
             str(st.sf_retail_push_shop_id).strip() or None
             if getattr(st, "sf_retail_push_shop_id", None) is not None
@@ -140,6 +142,14 @@ def _store_out_from_row(st: Store) -> StoreConfigOut:
             else None
         ),
     )
+
+
+def is_address_region_limit_enabled(db: Session, store_id: int) -> bool:
+    """选地址是否必须落在配送片区内。无门店行时保持限制，避免漏配后放开。"""
+    st = db.get(Store, int(store_id))
+    if st is None:
+        return True
+    return bool(getattr(st, "address_region_limit_enabled", True))
 
 
 def get_store_config(db: Session, *, store_id: int) -> StoreConfigOut:
@@ -291,6 +301,8 @@ def update_store_config(db: Session, store_id: int, body: StoreConfigUpdateIn) -
         st.sf_nightly_auto_push_enabled = bool(body.sf_nightly_auto_push_enabled)
     if "sf_merge_same_address_push" in fs and body.sf_merge_same_address_push is not None:
         st.sf_merge_same_address_push = bool(body.sf_merge_same_address_push)
+    if "address_region_limit_enabled" in fs and body.address_region_limit_enabled is not None:
+        st.address_region_limit_enabled = bool(body.address_region_limit_enabled)
     if "sf_retail_push_shop_id" in fs:
         raw = body.sf_retail_push_shop_id
         st.sf_retail_push_shop_id = None if raw is None else (str(raw).strip() or None)

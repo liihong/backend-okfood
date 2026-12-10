@@ -91,6 +91,39 @@ def ensure_store_sf_merge_same_address_push_schema(engine: Engine) -> None:
     logger.info("已为 stores 补 sf_merge_same_address_push 列")
 
 
+def ensure_store_address_region_limit_schema(engine: Engine) -> None:
+    """为 stores 补「选地址是否限制在配送片区」开关，已存在则跳过。默认开启，保持现网限制。"""
+    insp = inspect(engine)
+    tables = set(insp.get_table_names())
+    if "stores" not in tables:
+        return
+    cols = {c["name"] for c in insp.get_columns("stores")}
+    if "address_region_limit_enabled" in cols:
+        return
+    dialect = engine.dialect.name
+    with engine.begin() as conn:
+        if dialect == "sqlite":
+            conn.execute(
+                text(
+                    "ALTER TABLE stores "
+                    "ADD COLUMN address_region_limit_enabled BOOLEAN NOT NULL DEFAULT 1"
+                )
+            )
+        else:
+            after = ""
+            if "sf_merge_same_address_push" in cols:
+                after = " AFTER `sf_merge_same_address_push`"
+            conn.execute(
+                text(
+                    "ALTER TABLE `stores` "
+                    "ADD COLUMN `address_region_limit_enabled` TINYINT(1) NOT NULL DEFAULT 1 "
+                    "COMMENT '1=选地址必须在配送片区内；0=不限制'"
+                    f"{after}"
+                )
+            )
+    logger.info("已为 stores 补 address_region_limit_enabled 列")
+
+
 def ensure_members_pause_effective_date_schema(engine: Engine) -> None:
     """为 members 补小程序暂停生效日列，已存在则跳过。"""
     insp = inspect(engine)
@@ -302,6 +335,68 @@ def ensure_menu_drink_schema(engine: Engine) -> None:
                 )
             )
     logger.info("已为 weekly_menu_slot 补 paired_drink_id 列")
+
+
+def ensure_menu_staple_schema(engine: Engine) -> None:
+    """主食表，以及本周菜单槽位上的主食列。已存在则跳过。"""
+    insp = inspect(engine)
+    tables = set(insp.get_table_names())
+    dialect = engine.dialect.name
+    if "menu_staple" not in tables:
+        with engine.begin() as conn:
+            if dialect == "sqlite":
+                conn.execute(
+                    text(
+                        "CREATE TABLE IF NOT EXISTS menu_staple ("
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                        "store_id BIGINT NOT NULL, "
+                        "name VARCHAR(200) NOT NULL, "
+                        "is_enabled BOOLEAN NOT NULL DEFAULT 1, "
+                        "created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+                        "updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+                        "UNIQUE (store_id, name)"
+                        ")"
+                    )
+                )
+            else:
+                conn.execute(
+                    text(
+                        "CREATE TABLE IF NOT EXISTS `menu_staple` ("
+                        "`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, "
+                        "`store_id` BIGINT UNSIGNED NOT NULL, "
+                        "`name` VARCHAR(200) NOT NULL COMMENT '主食名称', "
+                        "`is_enabled` TINYINT(1) NOT NULL DEFAULT 1, "
+                        "`created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+                        "`updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, "
+                        "PRIMARY KEY (`id`), "
+                        "UNIQUE KEY `uk_menu_staple_store_name` (`store_id`, `name`), "
+                        "KEY `idx_menu_staple_store` (`store_id`), "
+                        "CONSTRAINT `fk_menu_staple_store` FOREIGN KEY (`store_id`) "
+                        "REFERENCES `stores` (`id`) ON UPDATE CASCADE"
+                        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci "
+                        "COMMENT='主食，供本周菜单按每天餐次选用'"
+                    )
+                )
+        logger.info("已创建 menu_staple")
+
+    insp = inspect(engine)
+    if "weekly_menu_slot" not in insp.get_table_names():
+        return
+    slot_cols = {c["name"] for c in insp.get_columns("weekly_menu_slot")}
+    if "staple_id" in slot_cols:
+        return
+    with engine.begin() as conn:
+        if dialect == "sqlite":
+            conn.execute(text("ALTER TABLE weekly_menu_slot ADD COLUMN staple_id BIGINT"))
+        else:
+            conn.execute(
+                text(
+                    "ALTER TABLE `weekly_menu_slot` "
+                    "ADD COLUMN `staple_id` BIGINT NULL "
+                    "COMMENT '主食，menu_staple.id，按每天餐次设置，可空'"
+                )
+            )
+    logger.info("已为 weekly_menu_slot 补 staple_id 列")
 
 
 def ensure_prep_menu_schema(engine: Engine) -> None:

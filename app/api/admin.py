@@ -1217,7 +1217,7 @@ def users_stats(
     admin_username: str = Depends(admin_staff_subject),
     store_id: Annotated[int, Query(description="门店 id，默认 1")] = 1,
 ):
-    """会员档案库顶栏：周/月卡总户数、生效中、已过期（与列表口径一致；不含次卡/仅登录用户）。"""
+    """会员档案库顶栏：周/月/次卡总户数、生效中、已过期（与列表口径一致；不含未标注套餐的仅登录用户）。"""
     response.headers["Cache-Control"] = "no-store"
     _, store_id = require_admin_tenant_store(db, admin_username=admin_username, store_id=store_id)
     out = member_list_overview_counts(db, store_id=store_id)
@@ -1255,7 +1255,7 @@ def users(
     ] = None,
     plan_type: Annotated[
         str | None,
-        Query(description="套餐筛选：周卡 | 月卡；不传或空=不限。与 membership_template_id 同时传时以模版为准"),
+        Query(description="套餐筛选：周卡 | 月卡 | 次卡；不传或空=不限。与 membership_template_id 同时传时以模版为准"),
     ] = None,
     membership_template_id: Annotated[
         int | None,
@@ -1319,8 +1319,8 @@ def users(
         pt = ""
     else:
         pt = (plan_type or "").strip()
-        if pt not in ("", PlanType.WEEK.value, PlanType.MONTH.value):
-            raise HTTPException(status_code=400, detail="plan_type 仅支持 周卡 或 月卡")
+        if pt not in ("", PlanType.WEEK.value, PlanType.MONTH.value, PlanType.TIMES.value):
+            raise HTTPException(status_code=400, detail="plan_type 仅支持 周卡、月卡 或 次卡")
     page = max(1, page)
     page_size = min(max(1, page_size), 100)
     if delivery_region_id is not None and unassigned_region:

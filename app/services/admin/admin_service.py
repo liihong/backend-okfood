@@ -157,8 +157,8 @@ def _archive_member_on_leave_today(
 
 
 def _member_archive_scope():
-    """会员档案库：仅周卡/月卡；次卡及未标注套餐不在库内展示。"""
-    return Member.plan_type.in_((PlanType.WEEK.value, PlanType.MONTH.value))
+    """会员档案库：周卡/月卡/次卡；未标注套餐（仅登录）不在库内展示。"""
+    return Member.plan_type.in_((PlanType.WEEK.value, PlanType.MONTH.value, PlanType.TIMES.value))
 
 
 def _member_refunded_scope():
@@ -1752,8 +1752,10 @@ def _weekly_slots_raw(rows: list) -> list[dict]:
             "total_stock": int(w.total_stock) if w.total_stock is not None else None,
             "paired_drink_id": int(w.paired_drink_id) if w.paired_drink_id is not None else None,
             "paired_drink_name": drink.name if drink is not None else None,
+            "staple_id": int(w.staple_id) if w.staple_id is not None else None,
+            "staple_name": staple.name if staple is not None else None,
         }
-        for w, d, drink in rows
+        for w, d, drink, staple in rows
     ]
 
 
@@ -1789,10 +1791,13 @@ def _weekly_slots_payload(db: Session, anchor: date, store_id: int, *, meal_peri
 
     sid = int(store_id)
     period = normalize_meal_period(meal_period)
+    from app.models.menu_staple import MenuStaple
+
     rows = db.execute(
-        select(WeeklyMenuSlot, MenuDish, MenuDrink)
+        select(WeeklyMenuSlot, MenuDish, MenuDrink, MenuStaple)
         .join(MenuDish, WeeklyMenuSlot.dish_id == MenuDish.id)
         .outerjoin(MenuDrink, WeeklyMenuSlot.paired_drink_id == MenuDrink.id)
+        .outerjoin(MenuStaple, WeeklyMenuSlot.staple_id == MenuStaple.id)
         .where(
             WeeklyMenuSlot.week_start == anchor,
             WeeklyMenuSlot.store_id == sid,
@@ -1837,10 +1842,13 @@ def _weekly_dual_preview(
     # sub_by_date, paid_by_date = _weekly_menu_day_stats_by_dates(
     #     db, this_dates, store_id=sid, meal_period=period, metrics_cache=metrics_cache
     # )
+    from app.models.menu_staple import MenuStaple
+
     rows = db.execute(
-        select(WeeklyMenuSlot, MenuDish, MenuDrink)
+        select(WeeklyMenuSlot, MenuDish, MenuDrink, MenuStaple)
         .join(MenuDish, WeeklyMenuSlot.dish_id == MenuDish.id)
         .outerjoin(MenuDrink, WeeklyMenuSlot.paired_drink_id == MenuDrink.id)
+        .outerjoin(MenuStaple, WeeklyMenuSlot.staple_id == MenuStaple.id)
         .where(
             WeeklyMenuSlot.store_id == sid,
             WeeklyMenuSlot.week_start.in_(anchors),
@@ -1849,8 +1857,8 @@ def _weekly_dual_preview(
         .order_by(WeeklyMenuSlot.week_start, WeeklyMenuSlot.slot)
     ).all()
     by_anchor: dict[date, list] = {this_a: [], next_a: []}
-    for w, d, drink in rows:
-        by_anchor.setdefault(w.week_start, []).append((w, d, drink))
+    for w, d, drink, staple in rows:
+        by_anchor.setdefault(w.week_start, []).append((w, d, drink, staple))
     return {
         "this_week": weekly_slot_stock_extras(
             db,
@@ -1968,6 +1976,11 @@ def assign_weekly_menu_slot(db: Session, body: WeeklySlotAssignIn, *, store_id: 
             row.paired_drink_id = assert_store_drink(
                 db, drink_id=body.paired_drink_id, store_id=sid
             )
+        # 不传 staple_id 表示这一餐的主食不动；显式 null 才清空。换菜不会顺手清掉主食。
+        if "staple_id" in body.model_fields_set:
+            from app.services.admin.menu_staple_service import assert_store_staple
+
+            row.staple_id = assert_store_staple(db, staple_id=body.staple_id, store_id=sid)
         db.commit()
     except IntegrityError:
         db.rollback()

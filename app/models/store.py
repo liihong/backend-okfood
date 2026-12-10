@@ -39,6 +39,13 @@ class Store(Base):
     sf_nightly_auto_push_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     # 同地址不同会员推顺丰：False=一名会员一单（默认，不改现网）；True=同址合并为一单、扣一份配送费
     sf_merge_same_address_push: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # 小程序选收货地址是否必须落在地图圈定的配送片区内。默认限制，与现网一致。
+    address_region_limit_enabled: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        nullable=False,
+        comment="1=选地址必须在配送片区内；0=不限制，圈外地址片区记为未分配",
+    )
     # 订单管理「推送及时单」、商城订单「推送临时单」与配送大表「推送及时单」：createorder 使用此处 shop_id。
     # 「推送接驳单」不用这个号，改走租户对接里的顺丰店铺（与配送大表同一账号）。
     sf_retail_push_shop_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
