@@ -252,12 +252,12 @@ const sfPreviewScopeHint = computed(() => {
 const sfDialogTitle = computed(() => (sfPushModeIsInstant.value ? '推送及时单' : '顺丰同城创单'))
 const sfDialogSubtitle = computed(() =>
   sfPushModeIsInstant.value
-    ? '将全部按立即推单创单，使用门店「零售推顺丰店铺ID」。适合当日部分停靠点补推，创单失败或已取消的记录可覆盖重推。'
-    : '先核对停靠点，再推到顺丰。取消勾选则该行不推。',
+    ? '到家零售单也会列出，默认不勾选。需要时再勾上，与订阅停靠点一样立即推到零售店铺。'
+    : '订阅停靠点与到家零售单都会列出。取消勾选则该行不推。零售单走接驳店铺，按立即推单创建。',
 )
 /** 本次会提交的停靠点：已推过的行勾选框是禁用的 */
 const sfPickedCount = computed(
-  () => (sfPreview.value.rows || []).filter((row) => row.selected && !row.already_pushed).length,
+  () => (sfPreview.value.rows || []).filter((row) => row.selected && !sfRowSelectionLocked(row)).length,
 )
 const sfPickupPhoneLabel = computed(() => {
   const phones = [
@@ -901,10 +901,14 @@ async function markSelectedStopsDelivered() {
   }
 }
 
+function sfRowSelectionLocked(row) {
+  return Boolean(row?.already_pushed || row?.selection_locked)
+}
+
 function applySfSelectAll(val) {
   const rows = sfModalFilteredRows.value
   for (const r of rows) {
-    if (!r.already_pushed) {
+    if (!sfRowSelectionLocked(r)) {
       r.selected = val
     }
   }
@@ -912,8 +916,13 @@ function applySfSelectAll(val) {
 
 /** 行内取消勾选后，工具条「全选」跟着当前筛选结果走 */
 function syncSfSelectAllFromRows() {
-  const rows = sfModalFilteredRows.value.filter((row) => !row.already_pushed)
+  const rows = sfModalFilteredRows.value.filter((row) => !sfRowSelectionLocked(row))
   sfSelectAll.value = rows.length > 0 && rows.every((row) => row.selected)
+}
+
+/** 配送大表零售单在推单清单里的停靠点，与订单管理接驳单同一 id */
+function isSfRetailStopRow(row) {
+  return String(row?.stop_id || '').startsWith('retail-smo-')
 }
 
 function sfPreviewRowClassName({ row }) {
@@ -940,14 +949,20 @@ async function loadSfPreviewData() {
       { auth: true }
     )
     const d1 = data?.delivery_date || d0
+    const rows = normalizeSfPreviewRows(data?.rows, d1)
+    // 接驳单默认勾上可推的零售单；及时单默认不勾，避免误推到零售店铺
+    if (sfPushMode.value === SF_PUSH_MODE_INSTANT) {
+      for (const row of rows) {
+        if (isSfRetailStopRow(row)) row.selected = false
+      }
+    }
     sfPreview.value = {
       delivery_date: d1,
-      rows: normalizeSfPreviewRows(data?.rows, d1),
+      rows,
       sf_configured: Boolean(data?.sf_configured),
       instant_sf_configured: Boolean(data?.instant_sf_configured),
     }
-    sfSelectAll.value = true
-    applySfSelectAll(true)
+    syncSfSelectAllFromRows()
   } catch (e) {
     const status = e && typeof e.status === 'number' ? e.status : 0
     if (status === 401) {
@@ -1399,12 +1414,17 @@ async function reinstatePhoneToSheet() {
               <template #default="{ row }">
                 <el-checkbox
                   v-model="row.selected"
-                  :disabled="row.already_pushed"
+                  :disabled="sfRowSelectionLocked(row)"
                   @change="syncSfSelectAllFromRows"
                 />
               </template>
             </el-table-column>
-            <el-table-column prop="group_area" label="片区" min-width="88" show-overflow-tooltip />
+            <el-table-column label="片区" min-width="108" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span v-if="isSfRetailStopRow(row)" class="sf-retail-tag">零售</span>
+                {{ row.group_area }}
+              </template>
+            </el-table-column>
             <el-table-column prop="pickup_phone" label="取货电话" min-width="120" show-overflow-tooltip />
             <el-table-column min-width="120" label="收货地址" show-overflow-tooltip>
               <template #header>
@@ -1445,7 +1465,7 @@ async function reinstatePhoneToSheet() {
             <el-table-column width="100" label="立即推单" align="center">
               <template #default="{ row }">
                 <el-switch
-                  v-if="!sfPushModeIsInstant"
+                  v-if="!sfPushModeIsInstant && !isSfRetailStopRow(row)"
                   v-model="row.push_immediately"
                   @change="onSfPushImmediatelyChange(row)"
                 />
@@ -1462,7 +1482,7 @@ async function reinstatePhoneToSheet() {
                   :placeholder="sheetView === SHEET_VIEW_DINNER ? '默认 18:00，可改' : '默认 12:00，可改'"
                   size="small"
                   class="sf-dt"
-                  :disabled="row.push_immediately"
+                  :disabled="row.push_immediately || isSfRetailStopRow(row)"
                   :disabled-date="sfExpectDeliveryDisabledDate"
                 />
               </template>
@@ -1520,7 +1540,7 @@ async function reinstatePhoneToSheet() {
           <p v-else-if="(sfPreview.rows || []).length" class="sf-empty">
             当前「收货手机筛选」下没有匹配的停靠点，请清空或修改筛选项。
           </p>
-          <p v-else class="sf-empty">当前筛选下没有可推单的停靠点（无待送订阅/单点）。</p>
+          <p v-else class="sf-empty">当前筛选下没有可推单的停靠点（无待送订阅，也无到家零售单）。</p>
         </div>
       </template>
       <template #footer>
@@ -2670,6 +2690,17 @@ async function reinstatePhoneToSheet() {
 .sf-search :deep(.el-input__wrapper) {
   background: transparent;
   box-shadow: none !important;
+}
+.sf-retail-tag {
+  display: inline-block;
+  margin-right: 4px;
+  font-size: 9px;
+  font-weight: 900;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #ede9fe;
+  color: #5b21b6;
+  vertical-align: middle;
 }
 .sf-instant-yes {
   display: inline-flex;

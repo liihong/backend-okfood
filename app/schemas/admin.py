@@ -1655,6 +1655,10 @@ class SfSameCityPreviewRow(SfSameCityRowBase):
     )
     selected: bool = True
     already_pushed: bool = False
+    selection_locked: bool = Field(
+        False,
+        description="为真时不可勾选。零售单已送达或已在履约中时锁定，避免当成可再推的单",
+    )
 
 
 class SfSameCityPreviewOut(BaseModel):

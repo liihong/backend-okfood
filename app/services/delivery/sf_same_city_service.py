@@ -41,7 +41,9 @@ from app.services.delivery.delivery_stop_id import (
     member_ids_from_sf_push_snapshot,
 )
 from app.services.delivery.delivery_sheet_service import (
+    _active_regions_meta,
     _filter_members_by_phone_hint,
+    _load_retail_sheet_lines,
     _member_line_remarks,
     _resolve_delivery_line,
     home_delivery_stops_for_aggs,
@@ -76,6 +78,10 @@ _SH = ZoneInfo("Asia/Shanghai")
 
 # 与 sf_same_city_pushes.push_kind、履约回调分支一致
 _SF_PUSH_KIND_SINGLE_MEAL_RETAIL = "single_meal_retail"
+# 大表接驳弹窗里，零售单用独立停靠点，便于勾选后单独创单
+_RETAIL_SHEET_STOP_PREFIX = "retail-smo-"
+# 与订单管理可推顺丰的履约状态一致：待发货、顺丰已取消
+_RETAIL_SHEET_PUSHABLE_STATUSES = frozenset({"pending", "sf_cancelled"})
 # 批量推单时节流（仅 SF_PUSH_HTTP_CONCURRENCY=1 时生效）
 _SF_PUSH_THROTTLE_EVERY = 10
 _SF_PUSH_THROTTLE_SEC = 0.25
@@ -458,12 +464,15 @@ def _agg_to_row(
     success_member_map: dict[str, set[int]],
     *,
     success_stop_ids: set[str] | None = None,
+    include_singles: bool = True,
 ) -> SfSameCityPreviewRow:
     p_phone = (gset.SF_PICKUP_PHONE or "").strip()
+    # 接驳预览把零售单拆成独立行，订阅行不再把单次份数算进重量和备注
+    singles = list(a.singles) if include_singles else []
     sub = sum(
         int(x.get("units") or 0) for x in a.sub_lines if not x.get("is_delivered")
     )
-    sq = sum(int(x.get("qty") or 0) for x in a.singles)
+    sq = sum(int(x.get("qty") or 0) for x in singles)
     total = max(1, sub + sq)
     wkg = max(0.1, float(gset.SF_KG_PER_MEAL_UNIT) * float(total))
 
@@ -474,8 +483,8 @@ def _agg_to_row(
             break
     if maddr is None and a.sub_lines:
         maddr = _load_default_address(db, int(a.sub_lines[0]["member_id"]), default_by_id)
-    if maddr is None and a.singles:
-        o = db.get(SingleMealOrder, a.singles[0]["id"])
+    if maddr is None and singles:
+        o = db.get(SingleMealOrder, singles[0]["id"])
         if o and o.member_address_id:
             maddr = db.get(MemberAddress, o.member_address_id)
 
@@ -501,7 +510,7 @@ def _agg_to_row(
                 names.append(x["name"].strip())
             if (x.get("phone") or "").strip():
                 tels.append(x["phone"].strip())
-    for sng in a.singles:
+    for sng in singles:
         names.append(sng.get("member_name", ""))
         tels.append(sng.get("member_phone", ""))
     names = [n for n in names if n]
@@ -517,7 +526,7 @@ def _agg_to_row(
             t = _member_line_remarks(mem, ad)
             if t:
                 rmk.append(t)
-    for sng in a.singles:
+    for sng in singles:
         rmk.append(sng.get("label", ""))
     rmk_s = "；".join([x for x in rmk if x]) or None
 
@@ -997,6 +1006,194 @@ def _apply_instant_sf_shop_gset(gset: Any, st_row: Store) -> Any:
     return gset
 
 
+def retail_sheet_stop_id(order_id: int) -> str:
+    """与订单管理零售推单、配送大表零售停靠点同一 id。"""
+    return f"{_RETAIL_SHEET_STOP_PREFIX}{int(order_id)}"
+
+
+def parse_retail_sheet_stop_id(stop_id: str | None) -> int | None:
+    """``retail-smo-{订单id}`` → 订单 id；其它停靠点返回 None。"""
+    raw = str(stop_id or "")
+    if not raw.startswith(_RETAIL_SHEET_STOP_PREFIX):
+        return None
+    tail = raw[len(_RETAIL_SHEET_STOP_PREFIX) :]
+    if not tail.isdigit():
+        return None
+    oid = int(tail)
+    return oid if oid > 0 else None
+
+
+def retail_sheet_row_can_push(
+    *,
+    delivered: bool,
+    fulfillment_status: str | None,
+    active_push: bool,
+) -> bool:
+    """大表接驳清单里，这笔零售能否勾选推送。已送达、在途或仍有进行中的顺丰单不可再推。"""
+    if delivered or active_push:
+        return False
+    return str(fulfillment_status or "").strip().lower() in _RETAIL_SHEET_PUSHABLE_STATUSES
+
+
+def _active_success_stop_ids_among(
+    db: Session,
+    *,
+    store_id: int,
+    d: date,
+    stop_ids: set[str],
+) -> set[str]:
+    """给定停靠点里，哪些仍有未取消的成功创单（不限 push_kind）。"""
+    if not stop_ids:
+        return set()
+    rows = db.scalars(
+        select(SfSameCityPush.stop_id).where(
+            and_(
+                SfSameCityPush.store_id == int(store_id),
+                SfSameCityPush.delivery_date == d,
+                SfSameCityPush.stop_id.in_(list(stop_ids)),
+                SfSameCityPush.error_code == 0,
+                _sf_push_row_active_predicate(),
+            )
+        )
+    ).all()
+    return {str(x) for x in rows}
+
+
+def _standalone_retail_preview_rows(
+    db: Session,
+    *,
+    delivery_date: date,
+    store_id: int,
+    tenant_id: int,
+    area: str | None,
+    phone: str | None,
+    meal_period: str,
+    gset: Any,
+) -> list[SfSameCityPreviewRow]:
+    """
+    配送大表上的到家零售单，按订单一行放进接驳/及时推单清单。
+
+    与大表同一套片区、手机、餐段口径（含无地址、顺丰已取消）。
+    门店自提不发顺丰，不进清单。已送达或在途的行仍显示，但勾选框禁用。
+    """
+    active_names, known_ids, _codes = _active_regions_meta(db, tenant_id=int(tenant_id))
+    lines = _load_retail_sheet_lines(
+        db,
+        delivery_date=delivery_date,
+        store_id=int(store_id),
+        tenant_id=int(tenant_id),
+        meal_period=meal_period,
+        area_name=area,
+        phone=phone,
+        known_ids=known_ids,
+        known_names=set(active_names),
+    )
+    home_lines = [ln for ln in lines if not ln.store_pickup]
+    if not home_lines:
+        return []
+    order_ids = [int(ln.order_id) for ln in home_lines]
+    orders = db.scalars(select(SingleMealOrder).where(SingleMealOrder.id.in_(order_ids))).all()
+    order_by_id = {int(o.id): o for o in orders}
+    addr_ids = {
+        int(o.member_address_id)
+        for o in orders
+        if o.member_address_id is not None
+    }
+    addr_by_id: dict[int, MemberAddress] = {}
+    if addr_ids:
+        addrs = db.scalars(select(MemberAddress).where(MemberAddress.id.in_(list(addr_ids)))).all()
+        addr_by_id = {int(a.id): a for a in addrs}
+    stop_ids = {retail_sheet_stop_id(oid) for oid in order_ids}
+    active_stops = _active_success_stop_ids_among(
+        db, store_id=int(store_id), d=delivery_date, stop_ids=stop_ids
+    )
+    p_phone = (gset.SF_PICKUP_PHONE or "").strip() or "（请在 .env 配置 SF_PICKUP_PHONE）"
+    kg_unit = float(getattr(gset, "SF_KG_PER_MEAL_UNIT", None) or 0.5)
+    expect_at_default = datetime(
+        delivery_date.year, delivery_date.month, delivery_date.day, 12, 0, 0
+    )
+    out: list[SfSameCityPreviewRow] = []
+    for ln in home_lines:
+        order = order_by_id.get(int(ln.order_id))
+        if order is None:
+            continue
+        stop_id = retail_sheet_stop_id(int(ln.order_id))
+        addr = addr_by_id.get(int(order.member_address_id)) if order.member_address_id else None
+        if addr is not None:
+            recv_addr = (addr.map_location_text or "").strip()
+            recv_build = (addr.door_detail or "").strip()
+            if not recv_addr:
+                recv_addr = full_address_line(addr.map_location_text, addr.door_detail)
+                recv_build = ""
+        else:
+            recv_addr = ""
+            recv_build = ""
+        if not recv_addr:
+            recv_addr = (ln.address_line or "").strip() or (ln.area or "").strip()
+        recv_lng_f: float | None = None
+        recv_lat_f: float | None = None
+        if addr is not None and addr.lng is not None and addr.lat is not None:
+            try:
+                lg = float(addr.lng)
+                lt = float(addr.lat)
+                if math.isfinite(lg) and math.isfinite(lt):
+                    recv_lng_f, recv_lat_f = lg, lt
+            except (TypeError, ValueError):
+                pass
+        qty = max(1, int(ln.quantity or 1))
+        dish = (ln.dish_title or "餐品").strip() or "餐品"
+        fs = str(order.fulfillment_status or "").strip().lower()
+        active_push = stop_id in active_stops
+        can_push = retail_sheet_row_can_push(
+            delivered=bool(ln.is_delivered),
+            fulfillment_status=fs,
+            active_push=active_push,
+        )
+        extra = (ln.remarks or "").strip()
+        remark = f"零售 {dish}×{qty}"
+        if extra:
+            remark = f"{remark}；{extra}"
+        rname = (ln.name or "").strip() or "收件人"
+        rphone = (ln.phone or "").strip()
+        if addr is not None:
+            rname = (addr.contact_name or "").strip() or rname
+            rphone = (addr.contact_phone or "").strip() or rphone
+        wkg = max(0.1, kg_unit * float(qty))
+        out.append(
+            SfSameCityPreviewRow(
+                stop_id=stop_id,
+                group_area=ln.area or "",
+                address_line=(ln.address_line or "").strip(),
+                pickup_phone=p_phone,
+                map_location_text=recv_addr,
+                door_detail=recv_build,
+                recv_address=recv_addr,
+                recv_building=recv_build,
+                recv_lng=recv_lng_f,
+                recv_lat=recv_lat_f,
+                recv_name=rname[:100],
+                recv_phone=(rphone or "—")[:20],
+                product_category=dish[:80],
+                weight_kg=round(wkg, 2),
+                # 零售接驳/及时都是立即创单，不走预约期望送达
+                push_immediately=True,
+                expect_delivery_at=expect_at_default,
+                remark=remark[:2000],
+                is_direct=False,
+                vehicle_type=(gset.SF_DEFAULT_VEHICLE_TYPE or "小轿车").strip(),
+                is_insured=False,
+                goods_value_yuan=None,
+                subscription_pending_units=0,
+                single_meal_count=qty,
+                selected=can_push,
+                already_pushed=active_push,
+                # 已送达、配送中等不能再推，但仍要出现在清单里
+                selection_locked=not can_push,
+            )
+        )
+    return out
+
+
 def _build_sf_same_city_preview_bundle(
     db: Session,
     *,
@@ -1065,7 +1262,8 @@ def _build_sf_same_city_preview_bundle(
         db, store_id=int(store_id), d=d, push_kind=sheet_push_kind
     )
     gset = merged_sf_integration_namespace(db, tid)
-    rows: list[SfSameCityPreviewRow] = [
+    # 订阅行不含零售份数；零售按订单一行追加，弹窗里可单独勾选
+    rows = [
         _agg_to_row(
             db,
             ag,
@@ -1075,9 +1273,24 @@ def _build_sf_same_city_preview_bundle(
             gset,
             success_member_map,
             success_stop_ids=success_stop_ids,
+            include_singles=False,
         )
-        for ag in sorted(ags.values(), key=lambda x: (x.group_area, x.address_line))
+        for ag in ags.values()
     ]
+    rows = [r for r in rows if int(r.subscription_pending_units or 0) > 0]
+    rows.extend(
+        _standalone_retail_preview_rows(
+            db,
+            delivery_date=d,
+            store_id=int(store_id),
+            tenant_id=tid,
+            area=akey,
+            phone=pkey,
+            meal_period=period,
+            gset=gset,
+        )
+    )
+    rows.sort(key=lambda r: (r.group_area or "", r.address_line or "", r.stop_id))
     sf_configured = bool(
         gset.SF_OPEN_DEV_ID and gset.SF_OPEN_SHOP_ID and (gset.SF_OPEN_SECRET or "").strip()
     )
@@ -1870,6 +2083,12 @@ def push_sf_same_city(
                 out.append(skip)
                 # 推前校验失败必须落库，否则监控「创单失败」查不到、也不知道是哪个会员
                 if not skip.ok:
+                    # 零售行记在单次零售推单上，避免和订阅大表推单混在同一类
+                    fail_kind = (
+                        _SF_PUSH_KIND_SINGLE_MEAL_RETAIL
+                        if parse_retail_sheet_stop_id(item.stop_id) is not None
+                        else kind
+                    )
                     retry_existing = (
                         int(retry_push_id)
                         if retry_push_id is not None
@@ -1882,10 +2101,52 @@ def push_sf_same_city(
                         item=item,
                         agg_cur=ags.get(item.stop_id),
                         err_msg=skip.message or "推单前校验失败",
-                        push_kind=kind,
+                        push_kind=fail_kind,
                         gset=gset,
                         existing_push_id=retry_existing,
                     )
+                continue
+            retail_oid = parse_retail_sheet_stop_id(item.stop_id)
+            if retail_oid is not None:
+                # 勾选的零售单走独立创单：接驳用大表店铺，及时单用零售店铺
+                dispatch_mode = (
+                    SF_RETAIL_DISPATCH_INSTANT if use_instant_shop else SF_RETAIL_DISPATCH_RELAY
+                )
+                try:
+                    retail_result = push_single_meal_retail_to_sf(
+                        db,
+                        order_id=retail_oid,
+                        store_id=sid,
+                        dispatch_mode=dispatch_mode,
+                    )
+                except ValueError as e:
+                    retail_result = SfSameCityPushItemResult(
+                        stop_id=item.stop_id,
+                        ok=False,
+                        message=str(e),
+                        sf_order_id=None,
+                    )
+                    # HTTP 失败时零售推单自己已落库；只有推前校验异常才在这里补一行
+                    already_failed = _failed_push_id_by_stop(
+                        db,
+                        store_id=sid,
+                        d=d,
+                        stop_ids={str(item.stop_id)},
+                        push_kind=_SF_PUSH_KIND_SINGLE_MEAL_RETAIL,
+                    )
+                    if str(item.stop_id) not in already_failed:
+                        _persist_pre_push_validation_failure_best_effort(
+                            db,
+                            store_id=sid,
+                            delivery_date=d,
+                            item=item,
+                            agg_cur=None,
+                            err_msg=str(e),
+                            push_kind=_SF_PUSH_KIND_SINGLE_MEAL_RETAIL,
+                            gset=gset,
+                            existing_push_id=None,
+                        )
+                out.append(retail_result)
                 continue
             if int(item.subscription_pending_units or 0) <= 0:
                 out.append(
@@ -2331,6 +2592,9 @@ def _ensure_failed_push_rows(
     )
     for r in failed:
         key = str(r.stop_id)
+        # 零售单失败已按 single_meal_retail 落库，不要再补一条大表推单
+        if parse_retail_sheet_stop_id(key) is not None:
+            continue
         if key in have:
             continue
         item = items_by_stop.get(key)
