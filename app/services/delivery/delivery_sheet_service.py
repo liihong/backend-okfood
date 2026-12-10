@@ -700,7 +700,11 @@ def delivery_sheet_metrics_for_dinner_date(
     store_id: int,
     metrics_cache: dict[date, DeliverySheetDayMetrics] | None = None,
 ) -> DeliverySheetDayMetrics:
-    """晚餐营业概览：到家与门店自提分开计份。自提只看晚餐次数；餐段流水与推单快照为 dinner。"""
+    """晚餐营业概览：到家与门店自提分开计份。自提只看晚餐次数；餐段流水与推单快照为 dinner。
+
+    今日销售含「晚餐已出餐、扣次后余额不够、不再满足应送条件」的到家会员。
+    与配送大表 ``_merge_extra_delivered_for_sheet_view`` 同一批人，份数不随扣次消失。
+    """
     if metrics_cache is not None and delivery_date in metrics_cache:
         return metrics_cache[delivery_date]
     empty = DeliverySheetDayMetrics(0, 0, 0, 0, 0, 0)
@@ -717,10 +721,22 @@ def delivery_sheet_metrics_for_dinner_date(
     day_delivered_ids = _store_delivered_member_ids_on_date(
         db, store_id=sid, delivery_date=d, meal_period=MealPeriod.DINNER.value
     )
-    members, default_by_id = _home_members_for_dinner_delivery_sheet(
+    members, _default_by_id = _home_members_for_dinner_delivery_sheet(
         db, delivery_date=d, delivery_region_id=None, store_id=sid, day_snap=day_snap
     )
-    sheet_members = list(members)
+    eligible_home = list(members)
+    # 扣次后离开应送名单的人，只要今晚晚餐已经出餐，仍算进今日到家销售。
+    ex_h, _ex_dh, _ex_pu, _ex_pud = extra_delivered_ineligible_subscribers(
+        db,
+        delivery_date=d,
+        already_home={int(m.id) for m in eligible_home},
+        already_pickup=set(),
+        delivery_region_id=None,
+        store_id=sid,
+        tenant_id=_tenant_id_for_store(db, sid),
+        day_delivered_member_ids=day_delivered_ids,
+    )
+    sheet_members = eligible_home + list(ex_h)
     home_mids = {int(m.id) for m in sheet_members}
     home_delivered_set = day_delivered_ids & home_mids
     units_ctx = DeliverySheetMealUnitsContext.from_day_snapshots(day_snap, db=db)

@@ -211,10 +211,12 @@ function onRetailMobileSelectChange(row, checked) {
       empty-text="暂无商城订单"
       @selection-change="onRetailSelectionChange"
     >
-      <el-table-column type="selection" width="42" :selectable="isRetailRowSelectable" />
-      <el-table-column label="序号" width="72" align="center" class-name="td-mono orders-idx-col">
+      <el-table-column type="selection" width="34" :selectable="isRetailRowSelectable" />
+      <el-table-column label="序号" width="48" align="center" class-name="td-mono orders-idx-col">
         <template #default="{ $index }">
-          <span class="orders-cell-pill orders-cell-pill--idx">{{ retailRowIndex($index) }}</span>
+          <span class="orders-cell-pill orders-cell-pill--idx orders-cell-pill--idx-compact">{{
+            retailRowIndex($index)
+          }}</span>
         </template>
       </el-table-column>
       <el-table-column label="订单号" width="88" align="center" class-name="td-mono orders-order-id-col">
@@ -230,10 +232,26 @@ function onRetailMobileSelectChange(row, checked) {
           {{ orderCreatedAtParts(row.created_at).time }}
         </template>
       </el-table-column>
-      <el-table-column label="会员" min-width="120">
+      <el-table-column label="会员" min-width="148" class-name="orders-member-col">
         <template #default="{ row }">
-          {{ (row.member_name || '').trim() || '—' }}
-          <span v-if="row.member_phone" class="td-mono">{{ row.member_phone }}</span>
+          <div class="orders-m-cell orders-m-cell--with-addr">
+            <span
+              class="orders-cell-pill orders-cell-pill--member-name"
+              :title="resolveSingleOrderMemberDisplayName(row)"
+              >{{ resolveSingleOrderMemberDisplayName(row) }}</span
+            >
+            <span
+              v-if="(row.member_phone || '').trim()"
+              class="orders-cell-pill orders-cell-pill--member-phone td-mono"
+              :title="row.member_phone || ''"
+              >{{ (row.member_phone || '').trim() }}</span
+            >
+            <span
+              class="orders-cell-pill orders-cell-pill--member-addr"
+              :title="singleOrderDeliveryAddressTextOnly(row)"
+              >{{ singleOrderDeliveryAddressTextOnly(row) }}</span
+            >
+          </div>
         </template>
       </el-table-column>
       <el-table-column label="商品" min-width="180" class-name="retail-product-col">
