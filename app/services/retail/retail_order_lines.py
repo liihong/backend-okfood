@@ -65,8 +65,12 @@ def resolve_retail_order_lines(
     items: list[StoreRetailOrderItemIn],
     store_id: int,
     store_pickup: bool,
+    require_on_shelf: bool = True,
 ) -> list[ResolvedRetailLine]:
-    """校验商品、库存、金额，返回可落库明细。"""
+    """校验商品、库存、金额，返回可落库明细。
+
+    require_on_shelf 为 False 时允许下架 SKU/SPU（仅管理端手动建单）。
+    """
     if not items:
         raise HTTPException(status_code=400, detail="购物车为空")
     merged = merge_retail_order_items(items)
@@ -85,7 +89,13 @@ def resolve_retail_order_lines(
         if not prod:
             raise HTTPException(status_code=404, detail="商品不存在或已下架")
         spu = spu_map.get(int(prod.spu_id))
-        spu = assert_retail_product_orderable(db, product=prod, store_id=int(store_id), spu=spu)
+        spu = assert_retail_product_orderable(
+            db,
+            product=prod,
+            store_id=int(store_id),
+            spu=spu,
+            require_on_shelf=require_on_shelf,
+        )
         assert_retail_stock_available(db, product_id=int(prod.id), need_qty=qty)
         unit = Decimal(prod.unit_price_yuan).quantize(Decimal("0.01"))
         line_amt = compute_retail_line_amount(

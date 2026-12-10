@@ -31,13 +31,18 @@ def persist_retail_order_with_items(
     pay_channel: str | None = None,
     fulfillment_status: str = "pending",
     remark: str | None = None,
+    require_on_shelf: bool = True,
 ) -> StoreRetailOrder:
-    """写入订单头 + 明细行，可选锁券。"""
+    """写入订单头 + 明细行，可选锁券。
+
+    require_on_shelf 为 False 时允许下架商品（管理端手动建单）。
+    """
     lines = resolve_retail_order_lines(
         db,
         items=body.items,
         store_id=int(store_id),
         store_pickup=bool(body.store_pickup),
+        require_on_shelf=require_on_shelf,
     )
     goods_total = goods_subtotal_yuan(lines)
     delivery_fee, _delivery_bd = compute_retail_delivery_fee(

@@ -1,0 +1,248 @@
+{
+  "member": {
+    "id": 5339,
+    "balance": 0,
+    "daily_meal_units": 1,
+    "daily_meal_units_pending": null,
+    "meal_quota_total": 0,
+    "plan_type": "周卡",
+    "is_active": 1,
+    "delivery_deferred": 0,
+    "lunch_delivery_paused": 0,
+    "updated_at": "2026-12-09 17:39:11"
+  },
+  "period": [
+    {
+      "meal_period": "dinner",
+      "daily_meal_units": 1,
+      "daily_meal_units_pending": null,
+      "balance": 3,
+      "meal_quota_total": 12,
+      "dinner_delivery_paused": 0,
+      "dinner_deliver_on": null,
+      "leave_range_start": null,
+      "leave_range_end": null,
+      "updated_at": "2026-12-10 00:01:00"
+    }
+  ],
+  "balance_logs": [
+    {
+      "id": 34360,
+      "meal_period": "dinner",
+      "change": 6,
+      "reason": "recharge",
+      "operator": "wechat_notify",
+      "detail": "开卡工单#3417；双十一特价周晚餐（周晚餐）；同步入账+6次；渠道微信；实收168.00元；微信🍓，手机15903736006；备注卡包模版#4·双十一特价周晚餐",
+      "created_at": "2026-11-22 17:24:20"
+    },
+    {
+      "id": 34361,
+      "meal_period": "dinner",
+      "change": 6,
+      "reason": "recharge",
+      "operator": "wechat_notify",
+      "detail": "开卡工单#3418；双十一特价周晚餐（周晚餐）；同步入账+6次；渠道微信；实收168.00元；微信🍓，手机15903736006；备注老会员续卡·卡包模版#4·双十一特价周晚餐",
+      "created_at": "2026-11-22 17:31:43"
+    },
+    {
+      "id": 34533,
+      "meal_period": "dinner",
+      "change": -2,
+      "reason": "delivery",
+      "operator": "sf:order_complete",
+      "detail": null,
+      "created_at": "2026-11-23 18:27:17"
+    },
+    {
+      "id": 34675,
+      "meal_period": "dinner",
+      "change": -1,
+      "reason": "delivery",
+      "operator": "sf:order_complete",
+      "detail": null,
+      "created_at": "2026-11-24 18:20:55"
+    },
+    {
+      "id": 34827,
+      "meal_period": "dinner",
+      "change": -1,
+      "reason": "delivery",
+      "operator": "sf:order_complete",
+      "detail": null,
+      "created_at": "2026-11-25 18:09:38"
+    },
+    {
+      "id": 35024,
+      "meal_period": "dinner",
+      "change": -1,
+      "reason": "delivery",
+      "operator": "sf:order_complete",
+      "detail": null,
+      "created_at": "2026-11-26 18:32:41"
+    },
+    {
+      "id": 35163,
+      "meal_period": "dinner",
+      "change": -1,
+      "reason": "delivery",
+      "operator": "sf:order_complete",
+      "detail": null,
+      "created_at": "2026-11-27 18:44:25"
+    },
+    {
+      "id": 36358,
+      "meal_period": "dinner",
+      "change": -1,
+      "reason": "delivery",
+      "operator": "sf:order_complete",
+      "detail": null,
+      "created_at": "2026-12-07 17:30:40"
+    },
+    {
+      "id": 36513,
+      "meal_period": "dinner",
+      "change": -1,
+      "reason": "delivery",
+      "operator": "sf:order_complete",
+      "detail": null,
+      "created_at": "2026-12-08 17:42:23"
+    },
+    {
+      "id": 36660,
+      "meal_period": "dinner",
+      "change": 1,
+      "reason": "recharge",
+      "operator": "17613065704",
+      "detail": "档案修改晚餐 4→5",
+      "created_at": "2026-12-09 17:39:11"
+    },
+    {
+      "id": 36663,
+      "meal_period": "dinner",
+      "change": -2,
+      "reason": "delivery",
+      "operator": "sf:order_complete",
+      "detail": null,
+      "created_at": "2026-12-09 18:01:11"
+    }
+  ],
+  "snaps": [
+    {
+      "delivery_date": "2026-11-23",
+      "meal_period": "dinner",
+      "recorded_at": "2026-11-23 16:11:25",
+      "units": 2
+    },
+    {
+      "delivery_date": "2026-11-24",
+      "meal_period": "dinner",
+      "recorded_at": "2026-11-24 15:41:35",
+      "units": 1
+    },
+    {
+      "delivery_date": "2026-11-25",
+      "meal_period": "dinner",
+      "recorded_at": "2026-11-25 16:37:24",
+      "units": 1
+    },
+    {
+      "delivery_date": "2026-11-26",
+      "meal_period": "dinner",
+      "recorded_at": "2026-11-26 15:45:21",
+      "units": 1
+    },
+    {
+      "delivery_date": "2026-11-27",
+      "meal_period": "dinner",
+      "recorded_at": "2026-11-27 15:29:52",
+      "units": 1
+    },
+    {
+      "delivery_date": "2026-12-07",
+      "meal_period": "dinner",
+      "recorded_at": "2026-12-07 15:59:48",
+      "units": 1
+    },
+    {
+      "delivery_date": "2026-12-08",
+      "meal_period": "dinner",
+      "recorded_at": "2026-12-08 16:25:51",
+      "units": 1
+    },
+    {
+      "delivery_date": "2026-12-09",
+      "meal_period": "dinner",
+      "recorded_at": "2026-12-09 16:15:46",
+      "units": 2
+    }
+  ],
+  "delivery_logs": [
+    {
+      "id": 29646,
+      "delivery_date": "2026-11-23",
+      "meal_period": "dinner",
+      "status": "delivered",
+      "created_at": "2026-11-23 18:27:17"
+    },
+    {
+      "id": 29774,
+      "delivery_date": "2026-11-24",
+      "meal_period": "dinner",
+      "status": "delivered",
+      "created_at": "2026-11-24 18:20:55"
+    },
+    {
+      "id": 29918,
+      "delivery_date": "2026-11-25",
+      "meal_period": "dinner",
+      "status": "delivered",
+      "created_at": "2026-11-25 18:09:38"
+    },
+    {
+      "id": 30102,
+      "delivery_date": "2026-11-26",
+      "meal_period": "dinner",
+      "status": "delivered",
+      "created_at": "2026-11-26 18:32:41"
+    },
+    {
+      "id": 30234,
+      "delivery_date": "2026-11-27",
+      "meal_period": "dinner",
+      "status": "delivered",
+      "created_at": "2026-11-27 18:44:25"
+    },
+    {
+      "id": 31306,
+      "delivery_date": "2026-12-07",
+      "meal_period": "dinner",
+      "status": "delivered",
+      "created_at": "2026-12-07 17:30:40"
+    },
+    {
+      "id": 31454,
+      "delivery_date": "2026-12-08",
+      "meal_period": "dinner",
+      "status": "delivered",
+      "created_at": "2026-12-08 17:42:23"
+    },
+    {
+      "id": 31586,
+      "delivery_date": "2026-12-09",
+      "meal_period": "dinner",
+      "status": "delivered",
+      "created_at": "2026-12-09 18:01:11"
+    }
+  ],
+  "sf_hits": [
+    {
+      "id": 33269,
+      "delivery_date": "2026-12-08",
+      "stop_id": "a7533980b9fb6c1325e04eb9cc2ec469",
+      "shop_order_id": "OKF20261208a7533980b9fba0ae3a05",
+      "error_code": 0,
+      "created_at": "2026-12-08 08:50:13",
+      "has_phone": false
+    }
+  ]
+}

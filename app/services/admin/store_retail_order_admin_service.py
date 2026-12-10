@@ -884,6 +884,8 @@ def create_admin_store_retail_order(
         pay_channel=pay_channel if pay_status == "已支付" else None,
         fulfillment_status=fulfillment_status,
         remark=(body.remark or "管理员手动建单")[:500],
+        # 线下补单：下架商品仍可开单，小程序自助下单不受影响
+        require_on_shelf=False,
     )
     row.out_trade_no = _final_out_trade_no(int(row.id))
 
