@@ -2181,14 +2181,25 @@ html.okfood-admin-shell body {
   min-width: 112px;
 }
 .admin-table--members.el-table td.td-delivery-start .cell {
-  white-space: nowrap;
-  overflow: visible;
+  white-space: normal;
+  overflow: hidden;
   text-overflow: clip;
+  line-height: 1.2;
 }
 .admin-table--members .members-delivery-start-date {
-  display: inline-block;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
   font-variant-numeric: tabular-nums;
+}
+.admin-table--members .members-delivery-start-date__line {
+  display: block;
   white-space: nowrap;
+  line-height: 1.2;
 }
 /* 电话列：11 位手机号 + 图标需略宽于 120px；避免 Element .cell 默认 ellipsis 截断 */
 .admin-table--members.el-table .el-table__header th.el-table__cell.td-phone,
@@ -2200,13 +2211,20 @@ html.okfood-admin-shell body {
   text-overflow: clip;
 }
 .admin-table--members.el-table .el-table__cell.td-col-leave {
-  width: 92px;
-  max-width: 92px;
+  min-width: 108px;
 }
 .admin-table--members.el-table td.td-col-leave .cell {
   overflow: hidden;
-  padding-left: 0.4rem;
-  padding-right: 0.4rem;
+  padding-left: 0.35rem;
+  padding-right: 0.35rem;
+}
+.admin-table--members.el-table .el-table__cell.td-col-balance {
+  min-width: 148px;
+}
+.admin-table--members.el-table td.td-col-balance .cell {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: nowrap;
 }
 .admin-table--members.el-table td.td-col-status .cell {
   white-space: nowrap;
@@ -2269,17 +2287,28 @@ html.okfood-admin-shell body {
   line-height: 1.2;
 }
 .admin-table--members .leave-detail {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  overflow: visible;
+  white-space: normal;
+  text-overflow: clip;
   word-break: normal;
-  line-height: 1.25;
+  line-height: 1.2;
   font-size: 11px;
   font-weight: 600;
   margin: 0;
   color: #dc2626;
   max-width: 100%;
+}
+.admin-table--members .leave-detail__line {
+  display: block;
+  white-space: nowrap;
+  line-height: 1.2;
+}
+.admin-table--members .leave-detail__line + .leave-detail__line {
+  white-space: normal;
 }
 .admin-table--members .balance-cell .balance-text {
   font-size: 1rem;

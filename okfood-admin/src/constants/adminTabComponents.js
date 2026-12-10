@@ -28,6 +28,7 @@ export const ADMIN_TAB_COMPONENT_NAMES = {
   finance: 'FinanceView',
   menu: 'MenuView',
   'menu-drinks': 'DrinksView',
+  'menu-staples': 'StaplesView',
   'weekly-menu': 'WeeklyMenuView',
   'packaging-skus': 'PackagingSkuView',
   'packaging-purchase-notes': 'PurchaseNotesView',

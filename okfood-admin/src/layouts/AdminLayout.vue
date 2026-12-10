@@ -947,6 +947,7 @@ function onTabClose(tab) {
           </template>
           <el-menu-item index="/menu">菜品管理</el-menu-item>
           <el-menu-item index="/menu/drinks">饮品管理</el-menu-item>
+          <el-menu-item index="/menu/staples">主食管理</el-menu-item>
           <el-menu-item index="/weekly-menu">本周菜单</el-menu-item>
           <el-menu-item index="/menu/retail-catalog">普通商品管理</el-menu-item>
         </el-sub-menu>

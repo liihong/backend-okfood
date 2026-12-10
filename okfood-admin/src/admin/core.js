@@ -625,64 +625,85 @@ function ymdParts(ymd) {
   return { y, m, d }
 }
 
-/** 单日请假文案：「M月d号」 */
-function formatLeaveDaySingleLabel(ymd) {
-  const p = ymdParts(ymd)
-  return p ? `${p.m}月${p.d}号` : String(adminUserYmd(ymd) || '').trim()
+/**
+ * 请假列表两行文案：第一行年份，第二行月日。
+ * 同年只写一个年份；跨年写成「2026年~2027年」。
+ */
+function formatLeaveDisplayParts(rangeStart, rangeEnd) {
+  const rs = adminUserYmd(rangeStart)
+  const re = adminUserYmd(rangeEnd)
+  const a = ymdParts(rs)
+  const b = re && re !== rs ? ymdParts(re) : null
+  if (!a || (re && re !== rs && !b)) {
+    const raw = [rs, re && re !== rs ? re : ''].filter(Boolean).join('~')
+    return { leave_year: '', leave_date: raw, leave_detail: raw }
+  }
+  const startMd = `${a.m}月${a.d}号`
+  if (!b) {
+    return {
+      leave_year: `${a.y}年`,
+      leave_date: startMd,
+      leave_detail: `${a.y}年${startMd}`,
+    }
+  }
+  const endMd = `${b.m}月${b.d}号`
+  if (a.y === b.y) {
+    return {
+      leave_year: `${a.y}年`,
+      leave_date: `${startMd}~${endMd}`,
+      leave_detail: `${a.y}年${startMd}~${endMd}`,
+    }
+  }
+  return {
+    leave_year: `${a.y}年~${b.y}年`,
+    leave_date: `${startMd}~${endMd}`,
+    leave_detail: `${a.y}年${startMd}~${b.y}年${endMd}`,
+  }
 }
 
-/**
- * 跨日请假：同月年为「d号~d号」，否则补足月或年以防歧义
- */
-function formatLeaveDayRangeLabel(rs, re) {
-  const a = ymdParts(rs)
-  const b = ymdParts(re)
-  if (!a || !b) return `${adminUserYmd(rs)}~${adminUserYmd(re)}`
-
-  if (a.y === b.y && a.m === b.m) {
-    return `${a.d}号~${b.d}号`
+function emptyLeaveListFields() {
+  return {
+    leave_kind: '',
+    leave_badge: '',
+    leave_year: '',
+    leave_date: '',
+    leave_detail: '',
   }
-  if (a.y === b.y) {
-    return `${a.m}月${a.d}号~${b.m}月${b.d}号`
-  }
-  return `${a.y}年${a.m}月${a.d}号~${b.y}年${b.m}月${b.d}号`
 }
 
 /**
  * 一组请假字段格式化成列表「请假时间」。
- * 区间优先于「仅明日」，文案与原先午餐主档一致。
+ * 区间优先于「仅明日」。年份与月日拆开，避免窄列把「2026年1月…」截断。
  */
 function formatLeaveListFields(rangeStart, rangeEnd, isLeavedTomorrow, tomorrowTarget) {
   const rs = adminUserYmd(rangeStart)
   const re = adminUserYmd(rangeEnd)
   if (rs && re) {
-    if (rs === re) {
-      return {
-        leave_kind: 'range_single',
-        leave_badge: '',
-        leave_detail: formatLeaveDaySingleLabel(rs),
-      }
-    }
+    const parts = formatLeaveDisplayParts(rs, re)
     return {
-      leave_kind: 'range_multi',
+      leave_kind: rs === re ? 'range_single' : 'range_multi',
       leave_badge: '',
-      leave_detail: formatLeaveDayRangeLabel(rs, re),
+      ...parts,
     }
   }
   if (isLeavedTomorrow === true) {
     const td = adminUserYmd(tomorrowTarget)
-    const label = td ? formatLeaveDaySingleLabel(td) : ''
+    if (!td) {
+      return {
+        leave_kind: 'tomorrow',
+        leave_badge: '',
+        leave_year: '',
+        leave_date: '',
+        leave_detail: '目标日未绑定',
+      }
+    }
     return {
       leave_kind: 'tomorrow',
       leave_badge: '',
-      leave_detail: label || '目标日未绑定',
+      ...formatLeaveDisplayParts(td, td),
     }
   }
-  return {
-    leave_kind: '',
-    leave_badge: '',
-    leave_detail: '',
-  }
+  return emptyLeaveListFields()
 }
 
 /**
@@ -858,6 +879,8 @@ export function mapAdminUserToRow(raw, idx) {
       tomorrow_leave: false,
       leave_kind: '',
       leave_badge: '',
+      leave_year: '',
+      leave_date: '',
       leave_detail: '',
       status: '未开卡',
       membership_refunded_at: null,
@@ -998,6 +1021,8 @@ export function mapAdminUserToRow(raw, idx) {
     tomorrow_leave: active && !onLeaveToday && tomorrowLeave,
     leave_kind: leaveList.leave_kind,
     leave_badge: leaveList.leave_badge,
+    leave_year: leaveList.leave_year,
+    leave_date: leaveList.leave_date,
     leave_detail: leaveList.leave_detail,
     status,
     lifecycle_code:

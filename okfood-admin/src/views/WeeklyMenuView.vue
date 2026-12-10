@@ -18,6 +18,7 @@ const savingSlot = ref(null)
 const dishes = ref([])
 const drinks = ref([])
 const drinksLoading = ref(false)
+const staples = ref([])
 /** 日总份本地草稿 key=`weekStart|slot` */
 const totalStockDraft = ref(/** @type {Record<string, string>} */ ({}))
 
@@ -66,6 +67,8 @@ function slotsToRows(slotList, weekStartIso) {
     single_stock_remaining: bySlot[slot]?.single_stock_remaining ?? null,
     paired_drink_id: bySlot[slot]?.paired_drink_id ?? null,
     paired_drink_name: bySlot[slot]?.paired_drink_name ?? '',
+    staple_id: bySlot[slot]?.staple_id ?? null,
+    staple_name: bySlot[slot]?.staple_name ?? '',
   }))
 }
 
@@ -126,6 +129,28 @@ const drinkOptions = computed(() => {
       options.unshift({
         value: Number(id),
         label: row.paired_drink_name || `饮品 #${id}`,
+      })
+    }
+  }
+  return options
+})
+
+/** 启用中的主食；当前已选但已停用的仍留在列表里 */
+const stapleOptions = computed(() => {
+  const options = (staples.value || [])
+    .filter((item) => item.is_enabled !== false)
+    .map((item) => ({
+      value: Number(item.id),
+      label: String(item.name || '').trim() || `主食 #${item.id}`,
+    }))
+  const known = new Set(options.map((item) => item.value))
+  for (const row of [...lunchRows.value, ...dinnerRows.value]) {
+    const id = row.staple_id
+    if (id != null && !known.has(Number(id))) {
+      known.add(Number(id))
+      options.unshift({
+        value: Number(id),
+        label: row.staple_name || `主食 #${id}`,
       })
     }
   }
@@ -284,6 +309,25 @@ async function fetchDishes() {
   }
 }
 
+async function fetchStaples() {
+  if (!adminAccessToken.value) return
+  try {
+    const data = await apiJson('/api/admin/staples', {}, { auth: true })
+    staples.value = Array.isArray(data) ? data : []
+  } catch (e) {
+    const status = e && typeof e.status === 'number' ? e.status : 0
+    if (status === 401) {
+      alert('登录已过期，请重新登录')
+      handleAdminLogout()
+      return
+    }
+    staples.value = []
+    // 后端还没挂上主食接口时，周菜单照常排菜，不拿一条失败提示挡住页面。
+    if (status === 404) return
+    showToast(e instanceof Error ? e.message : '加载主食失败', 'error')
+  }
+}
+
 async function fetchDrinks() {
   if (!adminAccessToken.value) return
   drinksLoading.value = true
@@ -402,6 +446,58 @@ async function onDrinkChange(row, drinkId, mealPeriod) {
   } finally {
     savingSlot.value = null
   }
+}
+
+/**
+ * 给这一天这一餐配主食。不改菜品，也不改随餐饮。
+ * @param {Record<string, unknown> & { weekStart: string, slot: number, dish_id?: unknown }} row
+ * @param {unknown} stapleId
+ * @param {'lunch'|'dinner'} mealPeriod
+ */
+async function onStapleChange(row, stapleId, mealPeriod) {
+  if (!row.dish_id) {
+    showToast('请先选择菜品', 'error')
+    return
+  }
+  const key = `${mealPeriod}-${row.weekStart}-${row.slot}`
+  const nextId = stapleId == null || stapleId === '' ? null : Number(stapleId)
+  savingSlot.value = key
+  try {
+    await apiJson(
+      '/api/admin/menu/weekly-slot',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          week_start: row.weekStart,
+          slot: row.slot,
+          dish_id: Number(row.dish_id),
+          meal_period: mealPeriod,
+          staple_id: nextId,
+        }),
+      },
+      { auth: true },
+    )
+    applySlotStaple(row, mealPeriod, nextId)
+    showToast('主食已保存', 'success')
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '保存主食失败', 'error')
+  } finally {
+    savingSlot.value = null
+  }
+}
+
+/** 把刚保存的主食写回当前周的这一格，避免再请求整周库存。 */
+function applySlotStaple(row, mealPeriod, stapleId) {
+  const preview = mealPeriod === 'dinner' ? previewDinner : previewLunch
+  const data = preview.value
+  if (!data) return
+  const listKey = activeWeekTab.value === 'next' ? 'next_week' : 'this_week'
+  const list = Array.isArray(data[listKey]) ? data[listKey] : []
+  const slot = list.find((item) => Number(item.slot) === Number(row.slot))
+  if (!slot) return
+  const opt = stapleOptions.value.find((item) => item.value === stapleId)
+  slot.staple_id = stapleId
+  slot.staple_name = stapleId == null ? '' : opt?.label || ''
 }
 
 /** 把刚保存的饮品写回当前周的这一格，避免再请求整周库存。 */
@@ -528,6 +624,7 @@ function openSlotPackaging(row, mealPeriod) {
 onMounted(() => {
   void fetchDishes()
   void fetchDrinks()
+  void fetchStaples()
   void loadPreview()
 })
 
@@ -670,6 +767,54 @@ const hasPreview = computed(() => previewLunch.value != null || previewDinner.va
                   </el-select>
                 </div>
               </div>
+              <div class="wmenu-field">
+                <span class="wmenu-field__label">主食</span>
+                <div class="wmenu-field__control">
+                  <el-select
+                    v-if="meal.row.dish_id"
+                    :model-value="meal.row.staple_id"
+                    filterable
+                    clearable
+                    placeholder="选择主食"
+                    class="wmenu-staple-select"
+                    :loading="isRowBusy(meal.row, meal.mealPeriod)"
+                    :disabled="isRowBusy(meal.row, meal.mealPeriod)"
+                    @update:model-value="(v) => onStapleChange(meal.row, v, meal.mealPeriod)"
+                  >
+                    <el-option
+                      v-for="opt in stapleOptions"
+                      :key="opt.value"
+                      :label="opt.label"
+                      :value="opt.value"
+                    />
+                  </el-select>
+                  <span v-else class="wmenu-dash">—</span>
+                </div>
+              </div>
+              <div class="wmenu-field">
+                <span class="wmenu-field__label">随餐饮</span>
+                <div class="wmenu-field__control">
+                  <el-select
+                    v-if="meal.row.dish_id"
+                    :model-value="meal.row.paired_drink_id"
+                    filterable
+                    clearable
+                    placeholder="不配饮品"
+                    class="wmenu-drink-select"
+                    :loading="isRowBusy(meal.row, meal.mealPeriod)"
+                    :disabled="isRowBusy(meal.row, meal.mealPeriod)"
+                    @update:model-value="(v) => onDrinkChange(meal.row, v, meal.mealPeriod)"
+                  >
+                    <el-option
+                      v-for="opt in drinkOptions"
+                      :key="opt.value"
+                      :label="opt.label"
+                      :value="opt.value"
+                    />
+                  </el-select>
+                  <span v-else class="wmenu-dash">—</span>
+                </div>
+              </div>
               <div class="wmenu-meal__pair">
                 <label class="wmenu-field wmenu-field--stock">
                   <span class="wmenu-field__label">日总份</span>
@@ -699,30 +844,6 @@ const hasPreview = computed(() => previewLunch.value != null || previewDinner.va
                   >
                     {{ slotHasBoxes(meal.row, meal.mealPeriod) ? '已设置' : '未设置' }}
                   </el-button>
-                  <span v-else class="wmenu-dash">—</span>
-                </div>
-              </div>
-              <div class="wmenu-field">
-                <span class="wmenu-field__label">随餐饮</span>
-                <div class="wmenu-field__control">
-                  <el-select
-                    v-if="meal.row.dish_id"
-                    :model-value="meal.row.paired_drink_id"
-                    filterable
-                    clearable
-                    placeholder="不配饮品"
-                    class="wmenu-drink-select"
-                    :loading="isRowBusy(meal.row, meal.mealPeriod)"
-                    :disabled="isRowBusy(meal.row, meal.mealPeriod)"
-                    @update:model-value="(v) => onDrinkChange(meal.row, v, meal.mealPeriod)"
-                  >
-                    <el-option
-                      v-for="opt in drinkOptions"
-                      :key="opt.value"
-                      :label="opt.label"
-                      :value="opt.value"
-                    />
-                  </el-select>
                   <span v-else class="wmenu-dash">—</span>
                 </div>
               </div>
@@ -1355,7 +1476,8 @@ const hasPreview = computed(() => previewLunch.value != null || previewDinner.va
 .wmenu-meal .wmenu-dish-select.el-select {
   width: 100%;
 }
-.wmenu-meal .wmenu-drink-select.el-select {
+.wmenu-meal .wmenu-drink-select.el-select,
+.wmenu-meal .wmenu-staple-select.el-select {
   width: 100%;
   min-width: 0;
   max-width: 100%;
@@ -1368,7 +1490,8 @@ const hasPreview = computed(() => previewLunch.value != null || previewDinner.va
 }
 
 .wmenu-dish-select :deep(.el-select__wrapper),
-.wmenu-drink-select :deep(.el-select__wrapper) {
+.wmenu-drink-select :deep(.el-select__wrapper),
+.wmenu-staple-select :deep(.el-select__wrapper) {
   padding: 6px 12px;
   border-radius: 12px;
   border: 1px solid var(--wmenu-border);
@@ -1380,14 +1503,16 @@ const hasPreview = computed(() => previewLunch.value != null || previewDinner.va
 }
 
 .wmenu-dish-select :deep(.el-select__wrapper.is-focused),
-.wmenu-drink-select :deep(.el-select__wrapper.is-focused) {
+.wmenu-drink-select :deep(.el-select__wrapper.is-focused),
+.wmenu-staple-select :deep(.el-select__wrapper.is-focused) {
   border-color: var(--wmenu-primary);
   background: #fff;
   box-shadow: 0 0 0 3px rgba(13, 92, 70, 0.06);
 }
 
 .wmenu-dish-select :deep(.el-select__placeholder),
-.wmenu-drink-select :deep(.el-select__placeholder) {
+.wmenu-drink-select :deep(.el-select__placeholder),
+.wmenu-staple-select :deep(.el-select__placeholder) {
   color: #94a3b8;
   font-weight: 700;
 }

@@ -58,7 +58,7 @@ const kpiCards = computed(() => [
   {
     key: 'total',
     label: '总户数',
-    hint: '周/月卡档案库',
+    hint: '周/月/次卡档案库',
     tone: 'neutral',
     amount: metric(analytics.value?.total),
     digits: 0,
@@ -233,7 +233,7 @@ onActivated(() => {
         <p class="member-stats-crumb">数据统计 / <b>会员统计</b></p>
         <h2 class="member-stats-head__title">会员运营分析</h2>
         <p class="member-stats-head__sub">
-          周/月卡档案库总览、套餐结构、续卡率与运营状态分布（与会员档案库统计口径一致）
+          周/月/次卡档案库总览、套餐结构、续卡率与运营状态分布（与会员档案库统计口径一致）
         </p>
       </div>
       <button

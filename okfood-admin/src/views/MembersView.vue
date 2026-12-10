@@ -100,7 +100,7 @@ const membersLoading = ref(false)
 const searchQuery = ref('')
 /** 状态：'' 全部 | active 生效中 | expired 已过期 | refunded 已退款（默认全部） */
 const membersValidityFilter = ref('')
-/** 套餐：'' 全部 | 租户卡包模版 id | 无卡包时兜底「周卡」「月卡」 */
+/** 套餐：'' 全部 | 租户卡包模版 id | 无卡包时兜底「周卡」「月卡」「次卡」 */
 const membersPlanFilter = ref('')
 /** 片区：'' | 'unassigned' | 区域 id 字符串 */
 const membersRegionFilter = ref('')
@@ -174,7 +174,7 @@ async function loadRegionFilterOptions() {
   }
 }
 
-/** 套餐下拉：本店会员卡模版（含已下架，便于筛历史套餐）；无模版时仍可用周卡/月卡 */
+/** 套餐下拉：本店会员卡模版（含已下架，便于筛历史套餐）；无模版时仍可用周卡/月卡/次卡 */
 async function loadMembershipPlanFilterOptions() {
   try {
     const data = await apiJson('/api/admin/catalog/membership-templates', {}, { auth: true })
@@ -193,7 +193,7 @@ async function loadMembershipPlanFilterOptions() {
     const cur = String(membersPlanFilter.value ?? '').trim()
     if (!cur) return
     const known = opts.some((o) => String(o.id) === cur)
-    if (!known && cur !== '周卡' && cur !== '月卡') {
+    if (!known && cur !== '周卡' && cur !== '月卡' && cur !== '次卡') {
       membersPlanFilter.value = ''
     }
   } catch {
@@ -344,7 +344,7 @@ function buildMembersListParams(page, pageSize, { exportMode = false } = {}) {
   }
   const pq = String(membersPlanFilter.value ?? '').trim()
   if (pq) {
-    if (pq === '周卡' || pq === '月卡') {
+    if (pq === '周卡' || pq === '月卡' || pq === '次卡') {
       params.set('plan_type', pq)
     } else {
       params.set('membership_template_id', pq)
@@ -989,7 +989,26 @@ function refundConsumedChipLabel(preview) {
   return '本卡已消费'
 }
 
-/** 用户操作时间：后端 updated_at（ISO），展示为 YYYY-MM-DD HH:mm */
+/**
+ * 日期两行：第一行「2026年」，第二行「12月10号」。
+ * 起送日期与用户操作时间共用；有时刻时附在第二行。
+ * @returns {string[]}
+ */
+function memberOperationTimeLines(iso) {
+  const s = String(iso || '').trim()
+  if (!s) return ['—']
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/)
+  if (!m) {
+    const fallback = s.length >= 16 ? s.slice(0, 16).replace('T', ' ') : s
+    return [fallback || '—']
+  }
+  const year = `${m[1]}年`
+  const md = `${Number(m[2])}月${Number(m[3])}号`
+  const hm = m[4] && m[5] ? ` ${m[4]}:${m[5]}` : ''
+  return [year, `${md}${hm}`]
+}
+
+/** 导出与悬停：单行 YYYY-MM-DD HH:mm */
 function formatMemberOperationTime(iso) {
   const s = String(iso || '').trim()
   if (!s) return '—'
@@ -1000,6 +1019,8 @@ function formatMemberOperationTime(iso) {
 
 function canMemberRefund(row) {
   if (row?.membership_refunded_at) return false
+  // 退卡接口只接受周卡/月卡，次卡档案仅展示、不开放退卡
+  if (String(row?.planBase || '').trim() === '次卡') return false
   return Number(row?.balance) > 0
 }
 
@@ -1215,6 +1236,7 @@ onUnmounted(() => {
                     <template v-else>
                       <el-option label="周卡" value="周卡" />
                       <el-option label="月卡" value="月卡" />
+                      <el-option label="次卡" value="次卡" />
                     </template>
                   </el-select>
                 </div>
@@ -1370,7 +1392,13 @@ onUnmounted(() => {
           label-class-name="td-delivery-start"
         >
           <template #default="{ row: u }">
-            <span class="members-delivery-start-date">{{ u.delivery_start_date || '—' }}</span>
+            <div class="members-delivery-start-date" :title="u.delivery_start_date || ''">
+              <span
+                v-for="(line, lineIdx) in memberOperationTimeLines(u.delivery_start_date)"
+                :key="lineIdx"
+                class="members-delivery-start-date__line"
+              >{{ line }}</span>
+            </div>
           </template>
         </el-table-column>
         <el-table-column label="配送地址" min-width="300" class-name="td-col-delivery-address">
@@ -1388,15 +1416,26 @@ onUnmounted(() => {
             </el-tooltip>
           </template>
         </el-table-column>
-        <el-table-column label="请假时间" width="92" min-width="92" class-name="td-col-leave">
+        <el-table-column label="请假时间" min-width="108" class-name="td-col-leave">
           <template #default="{ row: u }">
             <div v-if="!u.leave_kind" class="leave-cell leave-cell--empty">—</div>
             <div v-else class="leave-cell" :title="u.leave_detail || ''">
-              <div class="leave-detail">{{ u.leave_detail }}</div>
+              <div class="leave-detail">
+                <template v-if="u.leave_year || u.leave_date">
+                  <span v-if="u.leave_year" class="leave-detail__line">{{ u.leave_year }}</span>
+                  <span v-if="u.leave_date" class="leave-detail__line">{{ u.leave_date }}</span>
+                </template>
+                <span v-else class="leave-detail__line">{{ u.leave_detail }}</span>
+              </div>
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="午 / 晚 / 总" align="left" min-width="96">
+        <el-table-column
+          label="午 / 晚 / 总"
+          align="left"
+          min-width="148"
+          class-name="td-col-balance"
+        >
           <template #default="{ row: u }">
             <el-tooltip
               :content="u.remainTooltip || ''"
@@ -1440,9 +1479,13 @@ onUnmounted(() => {
           label-class-name="td-col-operation-time"
         >
           <template #default="{ row: u }">
-            <span class="members-operation-time" :title="u.updated_at || ''">{{
-              formatMemberOperationTime(u.updated_at)
-            }}</span>
+            <div class="members-operation-time" :title="formatMemberOperationTime(u.updated_at)">
+              <span
+                v-for="(line, lineIdx) in memberOperationTimeLines(u.updated_at)"
+                :key="lineIdx"
+                class="members-operation-time__line"
+              >{{ line }}</span>
+            </div>
           </template>
         </el-table-column>
         <el-table-column label="备注" min-width="100" class-name="td-remarks">
@@ -1516,7 +1559,11 @@ class="balance-triple__n" :class="{
                 <span class="balance-triple__n">{{ u.remainQuotaText }}</span>
               </span>
               <span v-if="u.delivery_start_date" class="member-profile-card__start-date">
-                起送 {{ u.delivery_start_date }}
+                <span
+                  v-for="(line, lineIdx) in memberOperationTimeLines(u.delivery_start_date)"
+                  :key="lineIdx"
+                  class="members-delivery-start-date__line"
+                >{{ lineIdx === 0 ? `起送 ${line}` : line }}</span>
               </span>
             </section>
 
@@ -1544,7 +1591,13 @@ class="balance-triple__n" :class="{
 
             <p v-if="u.leave_kind" class="member-profile-card__leave">
               <span class="member-profile-card__leave-label">请假</span>
-              <span class="member-profile-card__leave-text">{{ u.leave_detail }}</span>
+              <span class="member-profile-card__leave-text">
+                <template v-if="u.leave_year || u.leave_date">
+                  <span v-if="u.leave_year" class="leave-detail__line">{{ u.leave_year }}</span>
+                  <span v-if="u.leave_date" class="leave-detail__line">{{ u.leave_date }}</span>
+                </template>
+                <template v-else>{{ u.leave_detail }}</template>
+              </span>
             </p>
             <p
               v-if="u.tomorrow_leave && !u.is_on_leave_today"
@@ -1559,8 +1612,12 @@ class="balance-triple__n" :class="{
             </p>
 
             <footer class="member-profile-card__footer">
-              <time class="member-profile-card__time" :title="u.updated_at || ''">
-                {{ formatMemberOperationTime(u.updated_at) }}
+              <time class="member-profile-card__time" :title="formatMemberOperationTime(u.updated_at)">
+                <span
+                  v-for="(line, lineIdx) in memberOperationTimeLines(u.updated_at)"
+                  :key="lineIdx"
+                  class="members-operation-time__line"
+                >{{ line }}</span>
               </time>
               <el-dropdown
                 trigger="click"
@@ -2142,11 +2199,34 @@ class="balance-triple__n" :class="{
   text-overflow: clip;
 }
 
+.members-view-fill :deep(td.td-col-operation-time .cell) {
+  overflow: hidden;
+  white-space: normal;
+  text-overflow: clip;
+  line-height: 1.2;
+}
+
 .members-operation-time {
-  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  max-width: 100%;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
   font-variant-numeric: tabular-nums;
   color: var(--el-text-color-regular, #606266);
+}
+
+.members-operation-time__line {
+  display: block;
   white-space: nowrap;
+  line-height: 1.2;
+}
+
+.members-operation-time__line + .members-operation-time__line {
+  white-space: normal;
 }
 
 /* 手机端：卡片列表 */
@@ -2233,8 +2313,13 @@ class="balance-triple__n" :class="{
 }
 
 .member-profile-card__start-date {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
   font-size: 11px;
   font-weight: 600;
+  line-height: 1.2;
   font-variant-numeric: tabular-nums;
   color: #64748b;
 }
@@ -2303,6 +2388,11 @@ class="balance-triple__n" :class="{
   word-break: break-word;
 }
 
+.member-profile-card__leave-text .leave-detail__line {
+  display: block;
+  line-height: 1.35;
+}
+
 .member-profile-card__tomorrow-leave {
   margin: 0;
 }
@@ -2347,8 +2437,13 @@ class="balance-triple__n" :class="{
 .member-profile-card__time {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 600;
+  line-height: 1.2;
   font-variant-numeric: tabular-nums;
   color: #94a3b8;
 }

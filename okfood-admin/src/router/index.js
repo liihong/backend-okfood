@@ -18,6 +18,7 @@ const FinanceView = () => import('../views/FinanceView.vue')
 const MemberStatsView = () => import('../views/MemberStatsView.vue')
 const MenuView = () => import('../views/MenuView.vue')
 const DrinksView = () => import('../views/DrinksView.vue')
+const StaplesView = () => import('../views/StaplesView.vue')
 const WeeklyMenuView = () => import('../views/WeeklyMenuView.vue')
 const CardOrdersView = () => import('../views/CardOrdersView.vue')
 const SingleMealOrdersView = () => import('../views/orders/single-meal/SingleMealOrdersView.vue')
@@ -208,7 +209,7 @@ const router = createRouter({
           component: MemberStatsView,
           meta: {
             title: '会员统计',
-            pageSubtitle: '周/月卡档案库总览、套餐结构、续卡率与运营状态分布',
+            pageSubtitle: '周/月/次卡档案库总览、套餐结构、续卡率与运营状态分布',
             fullAdminOnly: true,
             hidePageTitle: true,
           },
@@ -234,6 +235,12 @@ const router = createRouter({
           name: 'menu-drinks',
           component: DrinksView,
           meta: { title: '饮品管理', fullAdminOnly: true },
+        },
+        {
+          path: 'menu/staples',
+          name: 'menu-staples',
+          component: StaplesView,
+          meta: { title: '主食管理', fullAdminOnly: true },
         },
         {
           path: 'weekly-menu',

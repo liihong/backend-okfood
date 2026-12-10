@@ -25,6 +25,8 @@ const form = ref({
   sf_nightly_auto_push_enabled: false,
   /** 同地址不同会员是否合并为一单推顺丰；默认否（按会员拆单） */
   sf_merge_same_address_push: false,
+  /** 小程序选地址是否必须落在地图圈定的配送片区内；默认限制 */
+  address_region_limit_enabled: true,
   /** 单次点餐推顺丰：顺丰侧店铺编号，与大表推单租户 shop 区分 */
   sf_retail_push_shop_id: '',
   /** 1 / 2 / 空字符串表示跟随租户 */
@@ -57,6 +59,7 @@ async function loadConfig() {
     form.value.courier_delivery_extra_per_unit_yuan = fmtMoney(d?.courier_delivery_extra_per_unit_yuan)
     form.value.sf_nightly_auto_push_enabled = d?.sf_nightly_auto_push_enabled === true
     form.value.sf_merge_same_address_push = d?.sf_merge_same_address_push === true
+    form.value.address_region_limit_enabled = d?.address_region_limit_enabled !== false
     form.value.sf_retail_push_shop_id =
       d?.sf_retail_push_shop_id != null ? String(d.sf_retail_push_shop_id).trim() : ''
     form.value.sf_retail_push_shop_type =
@@ -134,6 +137,7 @@ async function saveConfig() {
   payload.courier_delivery_extra_per_unit_yuan = extra
   payload.sf_nightly_auto_push_enabled = form.value.sf_nightly_auto_push_enabled === true
   payload.sf_merge_same_address_push = form.value.sf_merge_same_address_push === true
+  payload.address_region_limit_enabled = form.value.address_region_limit_enabled === true
   payload.sf_retail_push_shop_id = form.value.sf_retail_push_shop_id.trim() || null
   const rst = String(form.value.sf_retail_push_shop_type ?? '').trim()
   if (rst === '') payload.sf_retail_push_shop_type = null
@@ -336,6 +340,15 @@ onMounted(() => {
           <span class="sc-card__title">配送信息</span>
           <span class="sc-card__hint">推单与骑手结算</span>
         </header>
+        <div class="sc-field sc-switch-row">
+          <div class="sc-switch-text">
+            <span class="sc-label sc-label--inline">按配送范围限制地址</span>
+            <p class="sc-hint sc-hint--tight">
+              打开后，小程序选收货地址必须落在地图圈定的配送片区内。关闭后不限制，圈外地址可以保存，片区记为未分配。
+            </p>
+          </div>
+          <el-switch v-model="form.address_region_limit_enabled" size="large" />
+        </div>
         <div class="sc-field sc-switch-row">
           <div class="sc-switch-text">
             <span class="sc-label sc-label--inline">顺丰自动推单</span>
