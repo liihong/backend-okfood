@@ -1825,15 +1825,21 @@ def _weekly_slots_payload(db: Session, anchor: date, store_id: int, *, meal_peri
     )
 
 
-def _weekly_dual_preview(
-    db: Session, this_a: date, next_a: date, *, store_id: int, meal_period: str = "lunch"
+def _weekly_nearby_preview(
+    db: Session,
+    last_a: date,
+    this_a: date,
+    next_a: date,
+    *,
+    store_id: int,
+    meal_period: str = "lunch",
 ) -> dict[str, list[dict]]:
-    """本周+下周槽位：只返回菜品和已保存的日总份，不算零售、剩余。"""
+    """上周+本周+下周槽位：只返回菜品和已保存的日总份，不算零售、剩余。"""
     from app.services.meal_period.normalize import normalize_meal_period
 
     sid = int(store_id)
     period = normalize_meal_period(meal_period)
-    anchors = [this_a, next_a]
+    anchors = [last_a, this_a, next_a]
     from app.services.admin.menu_day_stock_service import weekly_slot_stock_extras
 
     # 打开本周菜单时不算库存。原先本周 7 天会扫两遍配送大表（统计一次、拆解再一次），午餐晚餐各走一遍。
@@ -1856,39 +1862,36 @@ def _weekly_dual_preview(
         )
         .order_by(WeeklyMenuSlot.week_start, WeeklyMenuSlot.slot)
     ).all()
-    by_anchor: dict[date, list] = {this_a: [], next_a: []}
+    by_anchor: dict[date, list] = {last_a: [], this_a: [], next_a: []}
     for w, d, drink, staple in rows:
         by_anchor.setdefault(w.week_start, []).append((w, d, drink, staple))
+
+    def extras_for(anchor: date) -> list[dict]:
+        return weekly_slot_stock_extras(
+            db,
+            anchor,
+            _weekly_slots_raw(by_anchor.get(anchor, [])),
+            store_id=sid,
+            meal_period=period,
+            skip_subscription_stats=True,
+        )
+
     return {
-        "this_week": weekly_slot_stock_extras(
-            db,
-            this_a,
-            _weekly_slots_raw(by_anchor.get(this_a, [])),
-            store_id=sid,
-            meal_period=period,
-            skip_subscription_stats=True,
-            # sub_by_date=sub_by_date,
-            # paid_by_date=paid_by_date,
-        ),
-        "next_week": weekly_slot_stock_extras(
-            db,
-            next_a,
-            _weekly_slots_raw(by_anchor.get(next_a, [])),
-            store_id=sid,
-            meal_period=period,
-            skip_subscription_stats=True,
-        ),
+        "last_week": extras_for(last_a),
+        "this_week": extras_for(this_a),
+        "next_week": extras_for(next_a),
     }
 
 
 def admin_weekly_menu_preview(
     db: Session, week_start: date | None, *, store_id: int, meal_period: str = "lunch"
 ) -> dict:
-    """不传 week_start 时返回本周 + 下周槽位，便于预告维护；meal_period 区分午/晚餐。"""
+    """不传 week_start 时返回上周 + 本周 + 下周槽位；meal_period 区分午/晚餐。"""
     from app.services.meal_period.normalize import normalize_meal_period
 
     t = today_shanghai()
     this_a = _monday_of_week(t)
+    last_a = this_a - timedelta(days=7)
     next_a = this_a + timedelta(days=7)
     period = normalize_meal_period(meal_period)
     if week_start is not None:
@@ -1898,12 +1901,15 @@ def admin_weekly_menu_preview(
             "meal_period": period,
             "slots": _weekly_slots_payload(db, anchor, store_id, meal_period=period),
         }
-    dual = _weekly_dual_preview(db, this_a, next_a, store_id=store_id, meal_period=period)
+    nearby = _weekly_nearby_preview(
+        db, last_a, this_a, next_a, store_id=store_id, meal_period=period
+    )
     return {
+        "last_week_start": last_a.isoformat(),
         "this_week_start": this_a.isoformat(),
         "next_week_start": next_a.isoformat(),
         "meal_period": period,
-        **dual,
+        **nearby,
     }
 
 

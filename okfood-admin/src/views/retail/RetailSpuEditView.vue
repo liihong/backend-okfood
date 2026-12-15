@@ -17,6 +17,8 @@ const props = defineProps({
   storeId: { type: Number, default: 1 },
   /** 为空表示新建 */
   spuId: { default: null },
+  /** 新建时带入当前选中的分类；编辑不使用 */
+  initialCategoryId: { default: null },
 })
 
 const emit = defineEmits(['update:modelValue', 'saved'])
@@ -64,10 +66,21 @@ const spuForm = ref({
 
 const skus = ref([])
 
+/** 衣服录入：颜色横排，选中后竖着填尺码。没有颜色尺码时仍是规格名表格。 */
+const colorNames = ref([])
+const sizeNames = ref([])
+const selectedColor = ref('')
+const colorDraft = ref('')
+const sizeDraft = ref('')
+
 function emptySkuRow() {
   return {
     id: null,
     spec_label: '',
+    spec_color: '',
+    spec_size: '',
+    /** 颜色或尺码有值时，规格名由二者生成，避免和库存对不上 */
+    spec_label_locked: false,
     sku_code: '',
     unit_price_yuan: '',
     list_price_yuan: '',
@@ -75,6 +88,158 @@ function emptySkuRow() {
     sort_order: 0,
     is_on_shelf: true,
   }
+}
+
+/** 与后端 resolve_retail_spec 一致：有颜色或尺码时规格名改为「颜色 / 尺码」。 */
+function resolvedSpec(row) {
+  const color = String(row.spec_color || '').trim()
+  const size = String(row.spec_size || '').trim()
+  if (color || size) {
+    return { label: [color, size].filter(Boolean).join(' / '), color, size }
+  }
+  return { label: String(row.spec_label || '').trim(), color: '', size: '' }
+}
+
+/** 仅分类名包含「服装」时用颜色 + 尺码。其他分类保持原来的规格名。 */
+const isApparel = computed(() => {
+  const id = Number(spuForm.value.category_id)
+  const cat = categories.value.find((item) => Number(item.id) === id)
+  return String(cat?.name || '').includes('服装')
+})
+
+/** 早期保存只写下了「蓝色 / S」，打开服装商品时拆回颜色和尺码。 */
+function splitCombinedSpecLabel(label) {
+  const text = String(label || '').trim()
+  const parts = text.split(' / ')
+  if (parts.length !== 2) return null
+  const color = parts[0].trim()
+  const size = parts[1].trim()
+  if (!color || !size) return null
+  return { color, size }
+}
+
+function hydrateSkuRow(raw, apparel) {
+  let color = String(raw.spec_color || '').trim()
+  let size = String(raw.spec_size || '').trim()
+  const label = String(raw.spec_label || '').trim()
+  if (apparel && !color && !size) {
+    const split = splitCombinedSpecLabel(label)
+    if (split) {
+      color = split.color
+      size = split.size
+    }
+  }
+  return {
+    id: raw.id ?? null,
+    spec_label: color || size ? [color, size].filter(Boolean).join(' / ') : label,
+    spec_color: color,
+    spec_size: size,
+    spec_label_locked: Boolean(color || size),
+    sku_code: raw.sku_code || '',
+    unit_price_yuan: raw.unit_price_yuan ?? '',
+    list_price_yuan: raw.list_price_yuan ?? '',
+    stock_quantity: raw.stock_quantity != null && raw.stock_quantity !== '' ? String(raw.stock_quantity) : '',
+    sort_order: Number(raw.sort_order) || 0,
+    is_on_shelf: Boolean(raw.is_on_shelf),
+  }
+}
+
+const activeSizeRows = computed(() => {
+  const color = selectedColor.value
+  if (!color) return []
+  return sizeNames.value
+    .map((size) =>
+      skus.value.find((row) => {
+        const spec = resolvedSpec(row)
+        return spec.color === color && spec.size === size
+      }),
+    )
+    .filter(Boolean)
+})
+
+function priceSample() {
+  const priced = skus.value.find((row) => String(row.unit_price_yuan || '').trim())
+  return {
+    unit: priced?.unit_price_yuan || '',
+    list: priced?.list_price_yuan || '',
+  }
+}
+
+function ensureAxisRow(color, size) {
+  const found = skus.value.find((row) => {
+    const spec = resolvedSpec(row)
+    return spec.color === color && spec.size === size
+  })
+  if (found) return found
+  const sample = priceSample()
+  const row = {
+    ...emptySkuRow(),
+    spec_color: color,
+    spec_size: size,
+    spec_label: `${color} / ${size}`,
+    spec_label_locked: true,
+    unit_price_yuan: sample.unit,
+    list_price_yuan: sample.list,
+  }
+  skus.value.push(row)
+  return row
+}
+
+/** 打开已有商品时，从 SKU 还原颜色横排和尺码顺序。 */
+function rebuildAxisState() {
+  const colors = []
+  const sizes = []
+  for (const row of skus.value) {
+    const spec = resolvedSpec(row)
+    if (spec.color && !colors.includes(spec.color)) colors.push(spec.color)
+    if (spec.size && !sizes.includes(spec.size)) sizes.push(spec.size)
+  }
+  colorNames.value = colors
+  sizeNames.value = sizes
+  selectedColor.value = colors.includes(selectedColor.value) ? selectedColor.value : colors[0] || ''
+  colorDraft.value = ''
+  sizeDraft.value = ''
+}
+
+function addColor() {
+  const name = colorDraft.value.trim()
+  if (!name) {
+    showToast('请填写颜色', 'error')
+    return
+  }
+  if (name.length > 32) {
+    showToast('颜色最多 32 个字', 'error')
+    return
+  }
+  if (!colorNames.value.includes(name)) {
+    colorNames.value.push(name)
+    for (const size of sizeNames.value) ensureAxisRow(name, size)
+  }
+  selectedColor.value = name
+  colorDraft.value = ''
+}
+
+function addSize() {
+  const name = sizeDraft.value.trim()
+  if (!selectedColor.value) {
+    showToast('请先添加颜色', 'error')
+    return
+  }
+  if (!name) {
+    showToast('请填写尺码', 'error')
+    return
+  }
+  if (name.length > 32) {
+    showToast('尺码最多 32 个字', 'error')
+    return
+  }
+  if (!sizeNames.value.includes(name)) sizeNames.value.push(name)
+  for (const color of colorNames.value) ensureAxisRow(color, name)
+  sizeDraft.value = ''
+}
+
+function skuIndex(row) {
+  return skus.value.indexOf(row)
 }
 
 function resetForm() {
@@ -89,6 +254,11 @@ function resetForm() {
     is_on_shelf: false,
   }
   skus.value = [emptySkuRow()]
+  colorNames.value = []
+  sizeNames.value = []
+  selectedColor.value = ''
+  colorDraft.value = ''
+  sizeDraft.value = ''
 }
 
 const coverUrl = computed(() => spuForm.value.gallery_urls?.[0] || '')
@@ -127,18 +297,9 @@ async function loadSpuDetail() {
     is_on_shelf: Boolean(data.is_on_shelf),
   }
   const rows = Array.isArray(data.skus) ? data.skus : []
-  skus.value = rows.length
-    ? rows.map((s) => ({
-        id: s.id,
-        spec_label: s.spec_label || '',
-        sku_code: s.sku_code || '',
-        unit_price_yuan: s.unit_price_yuan ?? '',
-        list_price_yuan: s.list_price_yuan ?? '',
-        stock_quantity: s.stock_quantity != null ? String(s.stock_quantity) : '',
-        sort_order: Number(s.sort_order) || 0,
-        is_on_shelf: Boolean(s.is_on_shelf),
-      }))
-    : [emptySkuRow()]
+  const apparel = isApparel.value
+  skus.value = rows.length ? rows.map((row) => hydrateSkuRow(row, apparel)) : [emptySkuRow()]
+  rebuildAxisState()
 }
 
 /** 抽屉打开或切换商品时拉分类和详情 */
@@ -150,6 +311,12 @@ async function openAndLoad() {
     await fetchCategories()
     if (token !== loadToken) return
     await loadSpuDetail()
+    if (token !== loadToken) return
+    // 新建时沿用列表左侧当前分类，避免每次再选一遍
+    if (!isEdit.value) {
+      const cid = Number(props.initialCategoryId)
+      if (Number.isFinite(cid) && cid > 0) spuForm.value.category_id = cid
+    }
   } catch (e) {
     if (token !== loadToken) return
     showToast(e instanceof Error ? e.message : '加载失败', 'error')
@@ -248,11 +415,13 @@ function addSkuRow() {
 }
 
 function removeSkuRow(index) {
-  if (skus.value.length <= 1) {
+  const hasAxis = colorNames.value.length > 0 || sizeNames.value.length > 0
+  if (skus.value.length <= 1 && !hasAxis) {
     showToast('至少保留一个规格', 'error')
     return
   }
   skus.value.splice(index, 1)
+  if (!skus.value.length) skus.value.push(emptySkuRow())
 }
 
 function parsePrice(raw) {
@@ -277,13 +446,61 @@ async function handleSave() {
     showToast('请选择所属分类', 'error')
     return
   }
+  if (isApparel.value && colorNames.value.length && !sizeNames.value.length) {
+    showToast('请添加尺码', 'error')
+    return
+  }
+  if (isApparel.value) {
+    for (const color of colorNames.value) {
+      const ready = skus.value.some((row) => {
+        const spec = resolvedSpec(row)
+        return spec.color === color && spec.size
+      })
+      if (!ready) {
+        showToast(`请为「${color}」添加尺码`, 'error')
+        return
+      }
+    }
+  }
 
   saving.value = true
   const sid = encodeURIComponent(String(props.storeId || 1))
   const gallery = (spuForm.value.gallery_urls || []).map((u) => String(u || '').trim()).filter(Boolean)
 
+  const seenLabels = new Set()
+  const seenPairs = new Set()
   const skuRows = []
-  for (const [idx, row] of skus.value.entries()) {
+  const sourceRows = isApparel.value
+    ? skus.value.filter((row) => {
+        const spec = resolvedSpec(row)
+        return Boolean(spec.color && spec.size)
+      })
+    : skus.value
+  if (!sourceRows.length) {
+    showToast(isApparel.value ? '请添加颜色和尺码' : '请添加规格', 'error')
+    saving.value = false
+    return
+  }
+  for (const [idx, row] of sourceRows.entries()) {
+    const spec = isApparel.value
+      ? resolvedSpec(row)
+      : { label: String(row.spec_label || '').trim(), color: '', size: '' }
+    const labelKey = spec.label || '__default__'
+    if (seenLabels.has(labelKey)) {
+      showToast(spec.label ? `规格名重复：${spec.label}` : '空规格只能有一条', 'error')
+      saving.value = false
+      return
+    }
+    seenLabels.add(labelKey)
+    if (spec.color || spec.size) {
+      const pairKey = `${spec.color}\0${spec.size}`
+      if (seenPairs.has(pairKey)) {
+        showToast(`颜色和尺码组合重复：${spec.label}`, 'error')
+        saving.value = false
+        return
+      }
+      seenPairs.add(pairKey)
+    }
     const price = parsePrice(row.unit_price_yuan)
     if (price == null || Number.isNaN(Number(price))) {
       showToast('请填写有效的销售价', 'error')
@@ -302,7 +519,9 @@ async function handleSave() {
       list_py = lp
     }
     const skuPayload = {
-      spec_label: String(row.spec_label || '').trim() || null,
+      spec_label: spec.label || null,
+      spec_color: spec.color || null,
+      spec_size: spec.size || null,
       sku_code: String(row.sku_code || '').trim() || null,
       unit_price_yuan: price,
       list_price_yuan: list_py,
@@ -387,6 +606,55 @@ async function deleteSku(row, index) {
   } catch (e) {
     showToast(e instanceof Error ? e.message : '删除失败', 'error')
   }
+}
+
+async function deleteSizeRow(row) {
+  const size = resolvedSpec(row).size
+  const index = skuIndex(row)
+  if (index < 0) return
+  await deleteSku(row, index)
+  if (!skus.value.some((item) => resolvedSpec(item).size === size)) {
+    sizeNames.value = sizeNames.value.filter((item) => item !== size)
+  }
+}
+
+/** 删掉一个颜色下的全部尺码。已入库的走删除接口，避免保存时又出现。 */
+async function removeColor(color) {
+  const rows = skus.value.filter((row) => resolvedSpec(row).color === color)
+  try {
+    await ElMessageBox.confirm(
+      rows.length ? `删除颜色「${color}」以及它的 ${rows.length} 个尺码？已有订单的规格无法删除。` : `删除颜色「${color}」？`,
+      '删除确认',
+      {
+        type: 'warning',
+        confirmButtonText: '删除',
+        cancelButtonText: '取消',
+        customClass: 'okfood-message-box',
+      },
+    )
+  } catch {
+    return
+  }
+  const sid = encodeURIComponent(String(props.storeId || 1))
+  for (const row of [...rows]) {
+    if (!row.id) {
+      const index = skus.value.indexOf(row)
+      if (index >= 0) skus.value.splice(index, 1)
+      continue
+    }
+    try {
+      await apiJson(`/api/admin/catalog/retail-products/${row.id}?store_id=${sid}`, { method: 'DELETE' }, { auth: true })
+      const index = skus.value.indexOf(row)
+      if (index >= 0) skus.value.splice(index, 1)
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : '删除失败', 'error')
+      return
+    }
+  }
+  colorNames.value = colorNames.value.filter((item) => item !== color)
+  if (!colorNames.value.includes(selectedColor.value)) selectedColor.value = colorNames.value[0] || ''
+  if (!skus.value.length) skus.value.push(emptySkuRow())
+  showToast('颜色已删除')
 }
 
 function onBeforeClose(done) {
@@ -534,13 +802,21 @@ function onBeforeClose(done) {
       <el-card shadow="never" class="retail-spu-drawer__card">
         <div class="retail-spu-drawer__sku-head">
           <h3 class="retail-spu-drawer__card-title">规格 SKU</h3>
-          <el-button type="primary" round size="small" @click="addSkuRow">
+          <el-button v-if="!isApparel" type="primary" round size="small" @click="addSkuRow">
             <Plus :size="14" stroke-width="2.5" />
             添加规格
           </el-button>
         </div>
-        <el-table :data="skus" border size="small" class="retail-spu-drawer__sku-table">
-          <el-table-column label="规格名" min-width="120">
+        <p class="retail-spu-drawer__sku-hint">
+          {{
+            isApparel
+              ? '服装按颜色和尺码分开录入。先横着加颜色，再在当前颜色下竖着填尺码。'
+              : '这个分类只填规格名，和原来一样。'
+          }}
+        </p>
+
+        <el-table v-if="!isApparel" :data="skus" border size="small" class="retail-spu-drawer__sku-table">
+          <el-table-column label="规格名" min-width="140">
             <template #default="{ row }">
               <el-input v-model="row.spec_label" placeholder="如 1日体验" size="small" />
             </template>
@@ -571,11 +847,88 @@ function onBeforeClose(done) {
             </template>
           </el-table-column>
           <el-table-column label="操作" width="72" align="center" fixed="right">
-            <template #default="{ row, $index }">
-              <el-button type="danger" link size="small" @click="deleteSku(row, $index)">删除</el-button>
+            <template #default="{ row }">
+              <el-button type="danger" link size="small" @click="deleteSku(row, skuIndex(row))">删除</el-button>
             </template>
           </el-table-column>
         </el-table>
+
+        <div v-if="isApparel" class="retail-spu-drawer__axis">
+          <div class="retail-spu-drawer__axis-label">颜色</div>
+          <div class="retail-spu-drawer__colors">
+            <button
+              v-for="color in colorNames"
+              :key="color"
+              type="button"
+              class="retail-spu-drawer__color"
+              :class="{ 'retail-spu-drawer__color--on': color === selectedColor }"
+              @click="selectedColor = color"
+            >
+              <span>{{ color }}</span>
+              <span class="retail-spu-drawer__color-x" @click.stop="removeColor(color)">×</span>
+            </button>
+            <el-input
+              v-model="colorDraft"
+              size="small"
+              maxlength="32"
+              placeholder="添加颜色，如 黑色"
+              class="retail-spu-drawer__axis-input"
+              @keyup.enter="addColor"
+            />
+            <el-button size="small" round @click="addColor">添加</el-button>
+          </div>
+
+          <div class="retail-spu-drawer__size-head">
+            <span class="retail-spu-drawer__axis-label">尺码</span>
+            <span v-if="selectedColor" class="retail-spu-drawer__size-current">当前颜色：{{ selectedColor }}</span>
+            <el-input
+              v-model="sizeDraft"
+              size="small"
+              maxlength="32"
+              placeholder="如 S"
+              class="retail-spu-drawer__axis-input retail-spu-drawer__axis-input--short"
+              @keyup.enter="addSize"
+            />
+            <el-button size="small" round @click="addSize">添加尺码</el-button>
+          </div>
+          <el-table :data="activeSizeRows" border size="small" class="retail-spu-drawer__sku-table" empty-text="先添加尺码">
+            <el-table-column label="尺码" width="88">
+              <template #default="{ row }">
+                <span class="retail-spu-drawer__size-name">{{ row.spec_size }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="SKU编码" width="110">
+              <template #default="{ row }">
+                <el-input v-model="row.sku_code" size="small" placeholder="可选" />
+              </template>
+            </el-table-column>
+            <el-table-column label="销售价" width="96">
+              <template #default="{ row }">
+                <el-input v-model="row.unit_price_yuan" size="small" placeholder="元" />
+              </template>
+            </el-table-column>
+            <el-table-column label="划线价" width="96">
+              <template #default="{ row }">
+                <el-input v-model="row.list_price_yuan" size="small" placeholder="可空" />
+              </template>
+            </el-table-column>
+            <el-table-column label="库存" width="84">
+              <template #default="{ row }">
+                <el-input v-model="row.stock_quantity" size="small" placeholder="不限" />
+              </template>
+            </el-table-column>
+            <el-table-column label="上架" width="72" align="center">
+              <template #default="{ row }">
+                <el-switch v-model="row.is_on_shelf" size="small" />
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="72" align="center">
+              <template #default="{ row }">
+                <el-button type="danger" link size="small" @click="deleteSizeRow(row)">删除</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
       </el-card>
 
       <el-card shadow="never" class="retail-spu-drawer__card">
@@ -846,6 +1199,85 @@ function onBeforeClose(done) {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+
+.retail-spu-drawer__sku-hint {
+  margin: 0 0 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #64748b;
+}
+
+.retail-spu-drawer__axis {
+  margin-top: 14px;
+}
+
+.retail-spu-drawer__axis-label {
+  font-size: 13px;
+  font-weight: 800;
+  color: #334155;
+}
+
+.retail-spu-drawer__colors {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 14px;
+}
+
+.retail-spu-drawer__color {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px 0 12px;
+  border-radius: 999px;
+  border: 1px solid #e2e8f0;
+  background: #fff;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.retail-spu-drawer__color--on {
+  border-color: var(--el-color-primary);
+  background: #ecfdf5;
+  color: var(--el-color-primary);
+}
+
+.retail-spu-drawer__color-x {
+  font-size: 14px;
+  line-height: 1;
+  color: #94a3b8;
+}
+
+.retail-spu-drawer__axis-input {
+  width: 160px;
+}
+
+.retail-spu-drawer__axis-input--short {
+  width: 88px;
+}
+
+.retail-spu-drawer__size-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.retail-spu-drawer__size-current {
+  font-size: 12px;
+  color: #64748b;
+}
+
+.retail-spu-drawer__size-name {
+  font-size: 13px;
+  font-weight: 800;
+  color: #1e293b;
 }
 
 .retail-spu-drawer__card-title + :deep(.retail-rich-editor) {

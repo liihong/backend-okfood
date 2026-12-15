@@ -29,6 +29,9 @@ class StoreRetailProduct(Base):
     )
     sku_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     spec_label: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # 都为空时仍只用 spec_label。有值时规格名由二者拼接，供订单和拣货展示。
+    spec_color: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    spec_size: Mapped[str | None] = mapped_column(String(32), nullable=True)
     unit_price_yuan: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     list_price_yuan: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

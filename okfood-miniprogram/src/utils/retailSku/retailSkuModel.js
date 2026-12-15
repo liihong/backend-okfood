@@ -6,6 +6,8 @@
 /** @typedef {object} RetailSkuPublic
  * @property {number} id
  * @property {string} [spec_label]
+ * @property {string|null} [spec_color]
+ * @property {string|null} [spec_size]
  * @property {string|number|null} [unit_price_yuan]
  * @property {string|number|null} [list_price_yuan]
  * @property {boolean} [is_on_shelf]
@@ -43,6 +45,79 @@ export function isRetailSkuSelectable(sku) {
 export function pickDefaultRetailSku(skus) {
   const list = Array.isArray(skus) ? skus : []
   return list.find(isRetailSkuSelectable) || list[0] || null
+}
+
+/** @param {RetailSkuPublic|null|undefined} sku */
+export function retailSkuColor(sku) {
+  return String(sku?.spec_color || '').trim()
+}
+
+/** @param {RetailSkuPublic|null|undefined} sku */
+export function retailSkuSize(sku) {
+  return String(sku?.spec_size || '').trim()
+}
+
+/**
+ * 任一 SKU 带了颜色或尺码时，用两级选择；否则仍是一条规格名。
+ * @param {RetailSkuPublic[]} skus
+ * @returns {{ mode: 'matrix' | 'single', colors: string[], sizes: string[] }}
+ */
+export function buildRetailSpecAxes(skus) {
+  const list = Array.isArray(skus) ? skus : []
+  const colors = []
+  const sizes = []
+  const colorSeen = new Set()
+  const sizeSeen = new Set()
+  let usesAxes = false
+  for (const sku of list) {
+    const color = retailSkuColor(sku)
+    const size = retailSkuSize(sku)
+    if (color || size) usesAxes = true
+    if (color && !colorSeen.has(color)) {
+      colorSeen.add(color)
+      colors.push(color)
+    }
+    if (size && !sizeSeen.has(size)) {
+      sizeSeen.add(size)
+      sizes.push(size)
+    }
+  }
+  return { mode: usesAxes ? 'matrix' : 'single', colors, sizes }
+}
+
+/**
+ * @param {RetailSkuPublic[]} skus
+ * @param {string} color
+ * @param {string} size
+ */
+export function findRetailSkuByAxes(skus, color, size) {
+  const wantColor = String(color || '').trim()
+  const wantSize = String(size || '').trim()
+  const list = Array.isArray(skus) ? skus : []
+  return list.find((sku) => retailSkuColor(sku) === wantColor && retailSkuSize(sku) === wantSize) || null
+}
+
+/**
+ * 有尺码时用「颜色横排 + 尺码竖排」。没有尺码的商品仍走原来的规格芯片。
+ * @param {RetailSkuPublic[]} skus
+ */
+export function retailSkuUsesSizeList(skus) {
+  const axes = buildRetailSpecAxes(skus)
+  return axes.mode === 'matrix' && axes.sizes.length > 0
+}
+
+/**
+ * 尺码行数量允许为 0，上限仍是库存和单笔 50。
+ * @param {number} quantity
+ * @param {number} delta
+ * @param {RetailSkuPublic|null} sku
+ */
+export function clampRetailSizeQuantity(quantity, delta, sku) {
+  let next = Math.max(0, (Number(quantity) || 0) + (Number(delta) || 0))
+  if (sku?.stock_limited && sku.stock_remaining != null) {
+    next = Math.min(next, Math.max(0, Number(sku.stock_remaining)))
+  }
+  return Math.min(next, 50)
 }
 
 /**

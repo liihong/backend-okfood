@@ -619,6 +619,7 @@ function collectWeekSlotDishes(payload, period, into) {
   if ('week_start' in preview && 'slots' in preview) {
     groups.push([preview.week_start, preview.slots])
   }
+  if ('last_week_start' in preview) groups.push([preview.last_week_start, preview.last_week])
   if ('this_week_start' in preview) groups.push([preview.this_week_start, preview.this_week])
   if ('next_week_start' in preview) groups.push([preview.next_week_start, preview.next_week])
   for (const [start, slots] of groups) {

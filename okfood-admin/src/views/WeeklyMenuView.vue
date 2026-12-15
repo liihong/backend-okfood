@@ -84,10 +84,22 @@ function formatSlotPrice(v) {
   return `¥ ${s}`
 }
 
-/** @typedef {'this' | 'next'} WeekTabKey */
+/** @typedef {'last' | 'this' | 'next'} WeekTabKey */
 
-/** 当前查看的周：本周 / 下周 */
+/**
+ * 预览接口里某一周对应的起始日字段和槽位列表字段。
+ * @param {WeekTabKey} weekKey
+ * @returns {{ startKey: 'last_week_start' | 'this_week_start' | 'next_week_start', listKey: 'last_week' | 'this_week' | 'next_week' }}
+ */
+function weekPreviewField(weekKey) {
+  if (weekKey === 'last') return { startKey: 'last_week_start', listKey: 'last_week' }
+  if (weekKey === 'next') return { startKey: 'next_week_start', listKey: 'next_week' }
+  return { startKey: 'this_week_start', listKey: 'this_week' }
+}
+
+/** 当前查看的周：上周 / 本周 / 下周。上周只看不改。 */
 const activeWeekTab = ref(/** @type {WeekTabKey} */ ('this'))
+const isLastWeekTab = computed(() => activeWeekTab.value === 'last')
 
 /** 开菜单只读本周排菜，不回写日总份 */
 const prepMenuOpen = ref(false)
@@ -104,8 +116,9 @@ const packagingDialog = ref({
 /** 从预览中取指定周的行数据 */
 function rowsForPreview(preview, weekKey = 'this') {
   if (!preview) return []
-  const weekStart = weekKey === 'next' ? preview.next_week_start : preview.this_week_start
-  const slotList = weekKey === 'next' ? preview.next_week : preview.this_week
+  const { startKey, listKey } = weekPreviewField(weekKey)
+  const weekStart = preview[startKey]
+  const slotList = preview[listKey]
   if (!weekStart) return []
   return slotsToRows(slotList, weekStart)
 }
@@ -161,7 +174,8 @@ const stapleOptions = computed(() => {
 const activeWeekStart = computed(() => {
   const p = previewLunch.value || previewDinner.value
   if (!p) return ''
-  return activeWeekTab.value === 'next' ? p.next_week_start || '' : p.this_week_start || ''
+  const { startKey } = weekPreviewField(activeWeekTab.value)
+  return p[startKey] || ''
 })
 
 /**
@@ -212,10 +226,11 @@ function weekCardRangeText(weekStart) {
   return `${formatMonthDay(range.start)} - ${formatMonthDay(range.end)}`
 }
 
-/** 只有当前选中的那一周把日期写进按钮，另一周只留名称 */
+/** 只有当前选中的那一周把日期写进按钮，没选中的只留名称 */
 const weekTabOptions = computed(() => {
   const p = previewLunch.value || previewDinner.value
   const tabs = [
+    { key: /** @type {WeekTabKey} */ ('last'), label: '上周菜单', weekStart: p?.last_week_start || '' },
     { key: /** @type {WeekTabKey} */ ('this'), label: '本周菜单', weekStart: p?.this_week_start || '' },
     { key: /** @type {WeekTabKey} */ ('next'), label: '下周菜单', weekStart: p?.next_week_start || '' },
   ]
@@ -382,6 +397,7 @@ async function loadPreview() {
  * @param {{ silent?: boolean }} [opts]
  */
 async function onDishChange(row, dishId, mealPeriod, opts = {}) {
+  if (isLastWeekTab.value) return
   const key = `${mealPeriod}-${row.weekStart}-${row.slot}`
   savingSlot.value = key
   try {
@@ -417,6 +433,7 @@ async function onDishChange(row, dishId, mealPeriod, opts = {}) {
  * @param {'lunch'|'dinner'} mealPeriod
  */
 async function onDrinkChange(row, drinkId, mealPeriod) {
+  if (isLastWeekTab.value) return
   if (!row.dish_id) {
     showToast('请先选择菜品', 'error')
     return
@@ -455,6 +472,7 @@ async function onDrinkChange(row, drinkId, mealPeriod) {
  * @param {'lunch'|'dinner'} mealPeriod
  */
 async function onStapleChange(row, stapleId, mealPeriod) {
+  if (isLastWeekTab.value) return
   if (!row.dish_id) {
     showToast('请先选择菜品', 'error')
     return
@@ -491,7 +509,7 @@ function applySlotStaple(row, mealPeriod, stapleId) {
   const preview = mealPeriod === 'dinner' ? previewDinner : previewLunch
   const data = preview.value
   if (!data) return
-  const listKey = activeWeekTab.value === 'next' ? 'next_week' : 'this_week'
+  const { listKey } = weekPreviewField(activeWeekTab.value)
   const list = Array.isArray(data[listKey]) ? data[listKey] : []
   const slot = list.find((item) => Number(item.slot) === Number(row.slot))
   if (!slot) return
@@ -505,7 +523,7 @@ function applySlotDrink(row, mealPeriod, drinkId) {
   const preview = mealPeriod === 'dinner' ? previewDinner : previewLunch
   const data = preview.value
   if (!data) return
-  const listKey = activeWeekTab.value === 'next' ? 'next_week' : 'this_week'
+  const { listKey } = weekPreviewField(activeWeekTab.value)
   const list = Array.isArray(data[listKey]) ? data[listKey] : []
   const slot = list.find((item) => Number(item.slot) === Number(row.slot))
   if (!slot) return
@@ -546,6 +564,7 @@ function buildTotalStockBody(row, mealPeriod, opts = {}) {
  * @param {{ silent?: boolean, stockOverride?: string | null }} [opts]
  */
 async function onTotalStockCommit(row, mealPeriod, opts = {}) {
+  if (isLastWeekTab.value) return
   if (!row.dish_id) {
     if (!opts.silent) showToast('请先选择菜品', 'error')
     return
@@ -582,9 +601,14 @@ function isRowBusy(row, mealPeriod) {
   return savingSlot.value === k1 || savingSlot.value === k2
 }
 
+/** 上周只读；保存中的格子也不可改 */
+function isRowLocked(row, mealPeriod) {
+  return isLastWeekTab.value || isRowBusy(row, mealPeriod)
+}
+
 async function loadSlotBoxUsage() {
   const preview = previewLunch.value || previewDinner.value
-  const starts = [preview?.this_week_start, preview?.next_week_start].filter(Boolean)
+  const starts = [preview?.last_week_start, preview?.this_week_start, preview?.next_week_start].filter(Boolean)
   if (!starts.length) {
     slotBoxUsage.value = {}
     return
@@ -608,6 +632,7 @@ function slotHasBoxes(row, mealPeriod) {
 }
 
 function openSlotPackaging(row, mealPeriod) {
+  if (isLastWeekTab.value) return
   if (!row.dish_id) {
     showToast('请先选择菜品', 'error')
     return
@@ -662,7 +687,7 @@ const hasPreview = computed(() => previewLunch.value != null || previewDinner.va
       <div class="mkt-page-head__copy">
         <p class="mkt-kicker">菜单管理</p>
         <h1 class="mkt-title">本周菜单</h1>
-        <p class="mkt-intro">周一到周六各一张卡片，卡片里排午餐和晚餐。开菜单里改的份数不会写回这里。</p>
+        <p class="mkt-intro">可切换上周、本周、下周。上周只看不改。开菜单里改的份数不会写回这里。</p>
       </div>
       <el-button type="primary" round @click="prepMenuOpen = true">开菜单</el-button>
     </header>
@@ -728,7 +753,7 @@ const hasPreview = computed(() => previewLunch.value != null || previewDinner.va
                     popper-class="wmenu-dish-popper"
                     :fit-input-width="false"
                     :loading="savingSlot === `${meal.mealPeriod}-${meal.row.weekStart}-${meal.row.slot}`"
-                    :disabled="isRowBusy(meal.row, meal.mealPeriod)"
+                    :disabled="isRowLocked(meal.row, meal.mealPeriod)"
                     @update:model-value="(v) => onDishChange(meal.row, v, meal.mealPeriod)"
                   >
                     <template #label="{ value }">
@@ -741,7 +766,7 @@ const hasPreview = computed(() => previewLunch.value != null || previewDinner.va
                           @error="onDishThumbError"
                         />
                         <span v-else class="wmenu-dish-picked__img wmenu-dish-picked__img--empty" />
-                        <span class="wmenu-dish-picked__name">{{ dishOptionById[value]?.name || '' }}</span>
+                        <span class="wmenu-dish-picked__name">{{ dishOptionById[value]?.name || meal.row.name || '' }}</span>
                       </span>
                     </template>
                     <el-option
@@ -778,7 +803,7 @@ const hasPreview = computed(() => previewLunch.value != null || previewDinner.va
                     placeholder="选择主食"
                     class="wmenu-staple-select"
                     :loading="isRowBusy(meal.row, meal.mealPeriod)"
-                    :disabled="isRowBusy(meal.row, meal.mealPeriod)"
+                    :disabled="isRowLocked(meal.row, meal.mealPeriod)"
                     @update:model-value="(v) => onStapleChange(meal.row, v, meal.mealPeriod)"
                   >
                     <el-option
@@ -802,7 +827,7 @@ const hasPreview = computed(() => previewLunch.value != null || previewDinner.va
                     placeholder="不配饮品"
                     class="wmenu-drink-select"
                     :loading="isRowBusy(meal.row, meal.mealPeriod)"
-                    :disabled="isRowBusy(meal.row, meal.mealPeriod)"
+                    :disabled="isRowLocked(meal.row, meal.mealPeriod)"
                     @update:model-value="(v) => onDrinkChange(meal.row, v, meal.mealPeriod)"
                   >
                     <el-option
@@ -825,7 +850,7 @@ const hasPreview = computed(() => previewLunch.value != null || previewDinner.va
                     class="wmenu-total-input"
                     placeholder="不限"
                     :value="totalStockFieldValue(meal.row, meal.mealPeriod)"
-                    :disabled="isRowBusy(meal.row, meal.mealPeriod)"
+                    :disabled="isRowLocked(meal.row, meal.mealPeriod)"
                     @input="(e) => setTotalStockDraft(meal.row, (e.target).value, meal.mealPeriod)"
                     @blur="() => onTotalStockCommit(meal.row, meal.mealPeriod)"
                   />
@@ -839,7 +864,7 @@ const hasPreview = computed(() => previewLunch.value != null || previewDinner.va
                     plain
                     class="wmenu-box-btn"
                     :type="slotHasBoxes(meal.row, meal.mealPeriod) ? 'primary' : 'danger'"
-                    :disabled="isRowBusy(meal.row, meal.mealPeriod)"
+                    :disabled="isRowLocked(meal.row, meal.mealPeriod)"
                     @click="openSlotPackaging(meal.row, meal.mealPeriod)"
                   >
                     {{ slotHasBoxes(meal.row, meal.mealPeriod) ? '已设置' : '未设置' }}
@@ -1023,7 +1048,7 @@ const hasPreview = computed(() => previewLunch.value != null || previewDinner.va
   opacity: 1;
 }
 
-/* 本周/下周整块：仅占满剩余视口的滚动区（提示横条不参与滚动） */
+/* 上周/本周/下周整块：仅占满剩余视口的滚动区（提示横条不参与滚动） */
 .wmenu-schedule-scroll {
   flex: 1;
   min-height: 0;

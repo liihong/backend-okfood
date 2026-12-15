@@ -19,6 +19,7 @@ from app.models.store_retail_spu import StoreRetailSpu
 from app.schemas.catalog_admin import StoreRetailSkuCreateIn, StoreRetailSkuPatchIn, StoreRetailSkuUpsertIn
 from app.services.admin.retail_catalog_serialize import sku_admin_dump
 from app.services.retail.retail_display import retail_gallery_cover, retail_sku_display_title
+from app.services.retail.retail_spec import resolve_retail_spec, retail_spec_axes_key
 from app.services.retail.retail_stock_service import get_retail_stock_snapshots
 
 
@@ -46,6 +47,41 @@ def _assert_spec_label_unique(
             raise HTTPException(status_code=400, detail="该商品下已有相同规格名")
 
 
+def _assert_spec_axes_unique(
+    db: Session,
+    *,
+    spu_id: int,
+    spec_color: str | None,
+    spec_size: str | None,
+    exclude_sku_id: int | None = None,
+) -> None:
+    """颜色、尺码都空时不校验。有值时，同一商品下组合不可重复。"""
+    key = retail_spec_axes_key(spec_color, spec_size)
+    if key is None:
+        return
+    rows = db.scalars(select(StoreRetailProduct).where(StoreRetailProduct.spu_id == int(spu_id))).all()
+    for r in rows:
+        if exclude_sku_id is not None and int(r.id) == int(exclude_sku_id):
+            continue
+        if retail_spec_axes_key(r.spec_color, r.spec_size) == key:
+            raise HTTPException(status_code=400, detail="该商品下已有相同的颜色和尺码")
+
+
+def _spec_for_write(
+    body: StoreRetailSkuCreateIn | StoreRetailSkuPatchIn | StoreRetailSkuUpsertIn,
+    *,
+    existing: StoreRetailProduct | None,
+) -> tuple[str | None, str | None, str | None]:
+    """未提交的颜色、尺码沿用库里的值，避免旧客户端保存时把新字段清掉。"""
+    fields = body.model_fields_set
+    if existing is None:
+        return resolve_retail_spec(body.spec_label, body.spec_color, body.spec_size)
+    color = body.spec_color if "spec_color" in fields else existing.spec_color
+    size = body.spec_size if "spec_size" in fields else existing.spec_size
+    label = body.spec_label if "spec_label" in fields else existing.spec_label
+    return resolve_retail_spec(label, color, size)
+
+
 def _upsert_sku_row(
     db: Session,
     *,
@@ -55,14 +91,19 @@ def _upsert_sku_row(
     sort_fallback: int = 0,
 ) -> StoreRetailProduct:
     """创建或更新 SKU 行（不含 commit）。"""
-    spec = (body.spec_label.strip() if body.spec_label else None)
     if body.id is not None:
         row = get_retail_sku_row(db, sku_id=int(body.id), store_id=store_id)
         if int(row.spu_id) != int(spu_id):
             raise HTTPException(status_code=400, detail="SKU 不属于当前商品")
+        spec, color, size = _spec_for_write(body, existing=row)
         _assert_spec_label_unique(db, spu_id=int(spu_id), spec_label=spec, exclude_sku_id=int(row.id))
+        _assert_spec_axes_unique(
+            db, spu_id=int(spu_id), spec_color=color, spec_size=size, exclude_sku_id=int(row.id)
+        )
         row.sku_code = (body.sku_code.strip() or None) if body.sku_code else None
         row.spec_label = spec
+        row.spec_color = color
+        row.spec_size = size
         row.unit_price_yuan = Decimal(body.unit_price_yuan)
         row.list_price_yuan = Decimal(body.list_price_yuan) if body.list_price_yuan is not None else None
         row.sort_order = int(body.sort_order) if body.sort_order is not None else sort_fallback
@@ -81,12 +122,16 @@ def _upsert_sku_row(
         db.flush()
         return row
 
+    spec, color, size = _spec_for_write(body, existing=None)
     _assert_spec_label_unique(db, spu_id=int(spu_id), spec_label=spec)
+    _assert_spec_axes_unique(db, spu_id=int(spu_id), spec_color=color, spec_size=size)
     row = StoreRetailProduct(
         store_id=int(store_id),
         spu_id=int(spu_id),
         sku_code=(body.sku_code.strip() or None) if body.sku_code else None,
         spec_label=spec,
+        spec_color=color,
+        spec_size=size,
         unit_price_yuan=Decimal(body.unit_price_yuan),
         list_price_yuan=Decimal(body.list_price_yuan) if body.list_price_yuan is not None else None,
         sort_order=int(body.sort_order) if body.sort_order is not None else sort_fallback,
@@ -146,13 +191,17 @@ def create_retail_sku(db: Session, *, store_id: int, body: StoreRetailSkuCreateI
     if not st or not st.is_active:
         raise HTTPException(status_code=404, detail="门店不存在或已停用")
     _assert_spu_belongs_store(db, spu_id=int(body.spu_id), store_id=store_id)
-    _assert_spec_label_unique(db, spu_id=int(body.spu_id), spec_label=body.spec_label)
+    spec, color, size = _spec_for_write(body, existing=None)
+    _assert_spec_label_unique(db, spu_id=int(body.spu_id), spec_label=spec)
+    _assert_spec_axes_unique(db, spu_id=int(body.spu_id), spec_color=color, spec_size=size)
 
     row = StoreRetailProduct(
         store_id=int(store_id),
         spu_id=int(body.spu_id),
         sku_code=(body.sku_code.strip() or None) if body.sku_code else None,
-        spec_label=(body.spec_label.strip() if body.spec_label else None),
+        spec_label=spec,
+        spec_color=color,
+        spec_size=size,
         unit_price_yuan=Decimal(body.unit_price_yuan),
         list_price_yuan=Decimal(body.list_price_yuan) if body.list_price_yuan is not None else None,
         sort_order=int(body.sort_order),
@@ -184,12 +233,21 @@ def patch_retail_sku(db: Session, *, sku_id: int, store_id: int, body: StoreReta
     if body.spu_id is not None:
         _assert_spu_belongs_store(db, spu_id=int(body.spu_id), store_id=store_id)
         row.spu_id = int(body.spu_id)
-    if body.spec_label is not None:
-        spec = body.spec_label.strip() or None
+    if body.model_fields_set & {"spec_label", "spec_color", "spec_size"}:
+        spec, color, size = _spec_for_write(body, existing=row)
         _assert_spec_label_unique(
             db, spu_id=target_spu_id, spec_label=spec, exclude_sku_id=int(row.id)
         )
+        _assert_spec_axes_unique(
+            db,
+            spu_id=target_spu_id,
+            spec_color=color,
+            spec_size=size,
+            exclude_sku_id=int(row.id),
+        )
         row.spec_label = spec
+        row.spec_color = color
+        row.spec_size = size
     if body.sku_code is not None:
         row.sku_code = body.sku_code.strip() or None
     if body.unit_price_yuan is not None:

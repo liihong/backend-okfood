@@ -567,6 +567,41 @@ def ensure_retail_delivery_fee_schema(engine: Engine) -> None:
                 logger.info("已为 store_retail_orders 补 delivery_fee_yuan")
 
 
+def ensure_retail_sku_spec_axes_schema(engine: Engine) -> None:
+    """商城 SKU 可选颜色、尺码。列已存在则跳过，旧数据保持为空。"""
+    insp = inspect(engine)
+    tables = set(insp.get_table_names())
+    if "store_retail_products" not in tables:
+        return
+    cols = {c["name"] for c in insp.get_columns("store_retail_products")}
+    dialect = engine.dialect.name
+    with engine.begin() as conn:
+        if "spec_color" not in cols:
+            if dialect == "sqlite":
+                conn.execute(text("ALTER TABLE store_retail_products ADD COLUMN spec_color VARCHAR(32)"))
+            else:
+                conn.execute(
+                    text(
+                        "ALTER TABLE `store_retail_products` "
+                        "ADD COLUMN `spec_color` VARCHAR(32) NULL "
+                        "COMMENT '颜色；空则仍只用规格名' AFTER `spec_label`"
+                    )
+                )
+            logger.info("已为 store_retail_products 补 spec_color")
+        if "spec_size" not in cols:
+            if dialect == "sqlite":
+                conn.execute(text("ALTER TABLE store_retail_products ADD COLUMN spec_size VARCHAR(32)"))
+            else:
+                conn.execute(
+                    text(
+                        "ALTER TABLE `store_retail_products` "
+                        "ADD COLUMN `spec_size` VARCHAR(32) NULL "
+                        "COMMENT '尺码；空则仍只用规格名' AFTER `spec_color`"
+                    )
+                )
+            logger.info("已为 store_retail_products 补 spec_size")
+
+
 def apply_address_usage_data_backfill(db: Session) -> None:
     """把无餐次用户的地址标为零售，并把商城订单从餐次地址上解绑（复制后改绑）。"""
     from app.services.member.member_address_service import backfill_retail_address_separation

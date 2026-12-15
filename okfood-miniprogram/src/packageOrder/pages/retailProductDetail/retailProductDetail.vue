@@ -20,24 +20,19 @@
           <text class="head-card__price">¥{{ priceText }}</text>
           <text v-if="listPriceText" class="head-card__list-price">¥{{ listPriceText }}</text>
         </view>
+        <text v-if="pickedColor" class="head-card__picked">选中：{{ pickedColor }}</text>
       </view>
 
       <view v-if="skus.length > 1" class="spec-card">
-        <text class="spec-card__label">选择规格</text>
-        <view class="spec-list">
-          <view
-            v-for="s in skus"
-            :key="s.id"
-            class="spec-chip"
-            :class="{ 'spec-chip--on': selectedSkuId === s.id, 'spec-chip--disabled': !skuSelectable(s) }"
-            @tap="() => selectSku(s)"
-          >
-            <text>{{ s.spec_label || '默认' }}</text>
-          </view>
-        </view>
+        <RetailSkuSpecPicker
+          :skus="skus"
+          :selected-sku-id="selectedSkuId"
+          @select="selectSku"
+          @quantities="onSizeQuantities"
+        />
       </view>
 
-      <view class="qty-card">
+      <view v-if="!sizeListMode" class="qty-card">
         <text class="qty-card__label">数量</text>
         <view class="qty-stepper">
           <view class="qty-btn" @tap="changeQty(-1)">−</view>
@@ -92,6 +87,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { onLoad, onShow, onShareAppMessage, onShareTimeline } from '@dcloudio/uni-app'
 import OkNavbar from '@/components/OkNavbar/OkNavbar.vue'
+import RetailSkuSpecPicker from '@/components/RetailSkuSpecPicker/RetailSkuSpecPicker.vue'
 import RetailSharePosterModal from '@/components/RetailSharePosterModal/RetailSharePosterModal.vue'
 import { fetchRetailSpuDetail } from '@/utils/catalogApi.js'
 import { addCartItem } from '@/utils/retailCart/retailCartStorage.js'
@@ -107,12 +103,16 @@ import {
   isRetailSkuSelectable,
   nextRetailSkuQuantity,
   pickDefaultRetailSku,
+  retailSkuColor,
+  retailSkuUsesSizeList,
 } from '@/utils/retailSku/retailSkuModel.js'
 
 const loading = ref(true)
 const detail = ref(null)
 const selectedSkuId = ref(null)
 const quantity = ref(1)
+/** 衣服尺码行：{ sku, quantity } */
+const sizeLines = ref([])
 const scrollStyle = ref({})
 const bottomBarStyle = ref({})
 const shareSheetVisible = ref(false)
@@ -133,6 +133,10 @@ const gallery = computed(() => {
 /** rich-text 不吃页面 CSS，需在 HTML 上写死 max-width 才能横向等比缩放 */
 const detailHtml = computed(() => fitRichTextHtml(detail.value?.detail_html))
 
+const sizeListMode = computed(() => retailSkuUsesSizeList(skus.value))
+
+const pickedColor = computed(() => (sizeListMode.value ? retailSkuColor(selectedSku.value) : ''))
+
 const priceText = computed(() => formatRetailSkuPriceText(selectedSku.value, detail.value))
 
 const listPriceText = computed(() => formatRetailSkuListPriceText(selectedSku.value))
@@ -152,6 +156,39 @@ function changeQty(delta) {
   quantity.value = nextRetailSkuQuantity(quantity.value, delta, selectedSku.value)
 }
 
+function onSizeQuantities(lines) {
+  sizeLines.value = Array.isArray(lines) ? lines : []
+}
+
+/** 把当前颜色下数量大于 0 的尺码写入购物车。成功返回件数。 */
+function addSizeLinesToCart() {
+  const lines = sizeLines.value.filter((line) => line?.sku && Number(line.quantity) > 0)
+  if (!lines.length) {
+    uni.showToast({ title: '请选择尺码数量', icon: 'none' })
+    return 0
+  }
+  const cover = gallery.value[0] || detail.value?.cover_image_url || ''
+  let added = 0
+  for (const line of lines) {
+    if (!isRetailSkuSelectable(line.sku)) {
+      uni.showToast({ title: '该尺码已售罄', icon: 'none' })
+      return added
+    }
+    const payload = buildRetailCartProductFromSpu(detail.value, line.sku, cover)
+    if (!payload) {
+      uni.showToast({ title: '商品无效', icon: 'none' })
+      return added
+    }
+    const res = addCartItem(payload, line.quantity)
+    if (!res.ok) {
+      uni.showToast({ title: res.msg || '加入失败', icon: 'none' })
+      return added
+    }
+    added += Number(line.quantity) || 0
+  }
+  return added
+}
+
 function buildCartPayload() {
   const s = selectedSku.value
   const d = detail.value
@@ -161,6 +198,14 @@ function buildCartPayload() {
 }
 
 function addToCart() {
+  if (sizeListMode.value) {
+    const added = addSizeLinesToCart()
+    if (!added) return
+    notifyRetailCartChanged()
+    refreshCart()
+    uni.showToast({ title: '已加入购物车', icon: 'none' })
+    return
+  }
   const payload = buildCartPayload()
   if (!payload) {
     uni.showToast({ title: '请选择规格', icon: 'none' })
@@ -177,6 +222,14 @@ function addToCart() {
 }
 
 function buyNow() {
+  if (sizeListMode.value) {
+    const added = addSizeLinesToCart()
+    if (!added) return
+    notifyRetailCartChanged()
+    refreshCart()
+    uni.navigateTo({ url: '/packageOrder/pages/retailCheckout/retailCheckout' })
+    return
+  }
   const payload = buildCartPayload()
   if (!payload) {
     uni.showToast({ title: '请选择规格', icon: 'none' })
@@ -201,6 +254,7 @@ async function loadDetail(spuId) {
     const first = pickDefaultRetailSku(list)
     selectedSkuId.value = first?.id ?? null
     quantity.value = 1
+    sizeLines.value = []
   } finally {
     loading.value = false
   }
@@ -365,6 +419,13 @@ onMounted(() => {
   color: #94a3b8;
   text-decoration: line-through;
 }
+.head-card__picked {
+  display: block;
+  margin-top: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #64748b;
+}
 .spec-card,
 .qty-card,
 .detail-card {
@@ -376,7 +437,6 @@ onMounted(() => {
 .detail-card {
   overflow: hidden;
 }
-.spec-card__label,
 .qty-card__label,
 .detail-card__title {
   font-size: 14px;
@@ -384,26 +444,6 @@ onMounted(() => {
   color: #334155;
   margin-bottom: 10px;
   display: block;
-}
-.spec-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.spec-chip {
-  padding: 6px 14px;
-  border-radius: 8px;
-  border: 1px solid #e2e8f0;
-  font-size: 13px;
-  color: #334155;
-}
-.spec-chip--on {
-  border-color: #0d5c46;
-  background: #ecfdf5;
-  color: #0d5c46;
-}
-.spec-chip--disabled {
-  opacity: 0.45;
 }
 .qty-stepper {
   display: flex;

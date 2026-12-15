@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.store import Store
+from app.models.store_retail_category import StoreRetailCategory
 from app.models.store_retail_product import StoreRetailProduct
 from app.models.store_retail_spu import StoreRetailSpu
 from app.schemas.catalog_admin import (
@@ -23,8 +24,17 @@ from app.services.admin.retail_sku_admin_service import (
     get_retail_sku_row,
 )
 from app.services.retail.retail_catalog_repo import load_skus_by_spu_ids
+from app.services.retail.retail_spec import resolve_retail_spec, retail_spec_axes_key
 from app.services.retail.retail_html_sanitize import normalize_retail_gallery_urls, sanitize_retail_detail_html
 from app.services.retail.retail_stock_service import get_retail_stock_snapshots
+
+
+def _category_is_apparel(db: Session, category_id: int | None) -> bool:
+    """只有分类名包含「服装」时，颜色和尺码分开。"""
+    if category_id is None:
+        return False
+    cat = db.get(StoreRetailCategory, int(category_id))
+    return bool(cat and "服装" in (cat.name or ""))
 
 
 def _apply_spu_fields(
@@ -57,12 +67,23 @@ def _validate_bundle_skus(skus: list[StoreRetailSkuUpsertIn]) -> None:
     if not skus:
         raise HTTPException(status_code=400, detail="至少添加一个规格 SKU")
     labels: set[str] = set()
+    pairs: set[tuple[str, str]] = set()
     for s in skus:
-        label = (s.spec_label or "").strip()
+        # 请求里没带颜色/尺码时按空处理；有值时规格名以拼接结果判重
+        label, color, size = resolve_retail_spec(
+            s.spec_label if "spec_label" in s.model_fields_set else None,
+            s.spec_color if "spec_color" in s.model_fields_set else None,
+            s.spec_size if "spec_size" in s.model_fields_set else None,
+        )
         key = label or "__default__"
         if key in labels:
             raise HTTPException(status_code=400, detail=f"规格名重复：{label or '默认'}")
         labels.add(key)
+        pair = retail_spec_axes_key(color, size)
+        if pair is not None:
+            if pair in pairs:
+                raise HTTPException(status_code=400, detail=f"颜色和尺码组合重复：{label}")
+            pairs.add(pair)
 
 
 def save_retail_spu_bundle(db: Session, *, store_id: int, body: StoreRetailSpuBundleSaveIn, spu_id: int | None = None) -> dict:
@@ -160,7 +181,8 @@ def get_retail_spu_detail(db: Session, *, spu_id: int, store_id: int) -> dict:
         int(spu_id), []
     )
     stock_map = get_retail_stock_snapshots(db, [int(s.id) for s in skus])
-    return spu_admin_dump(spu, skus=skus, stock_map=stock_map)
+    apparel = _category_is_apparel(db, spu.category_id)
+    return spu_admin_dump(spu, skus=skus, stock_map=stock_map, apparel=apparel)
 
 
 def create_retail_spu(db: Session, *, store_id: int, body: StoreRetailSpuCreateIn) -> dict:

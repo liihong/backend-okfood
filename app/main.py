@@ -27,6 +27,7 @@ from app.db.schema_patches import (
     ensure_store_sf_merge_same_address_push_schema,
     ensure_store_address_region_limit_schema,
     ensure_retail_delivery_fee_schema,
+    ensure_retail_sku_spec_axes_schema,
     apply_store_retail_pickup_line_backfill,
 )
 from app.jobs.scheduler import setup_scheduler, shutdown_scheduler
@@ -146,6 +147,10 @@ async def lifespan(app: FastAPI):
         ensure_retail_delivery_fee_schema(engine)
     except Exception:
         logger.warning("商城配送费列补丁失败（不影响启动）", exc_info=True)
+    try:
+        ensure_retail_sku_spec_axes_schema(engine)
+    except Exception:
+        logger.warning("商城 SKU 颜色尺码列补丁失败（不影响启动）", exc_info=True)
     try:
         pickup_backfill_db = SessionLocal()
         try:

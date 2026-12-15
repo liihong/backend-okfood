@@ -2406,10 +2406,10 @@ def menu_weekly_slots(
     db: SessionDep,
     admin_username: str = Depends(admin_staff_subject),
     store_id: Annotated[int, Query(description="门店 id，默认 1")] = 1,
-    week_start: Annotated[date | None, Query(description="指定周任意一天则只返回该周槽位；不传则返回本周+下周")] = None,
+    week_start: Annotated[date | None, Query(description="指定周任意一天则只返回该周槽位；不传则返回上周+本周+下周")] = None,
     meal_period: Annotated[str, Query(description="lunch/dinner，默认 lunch")] = "lunch",
 ):
-    """每周餐品槽位：不传参数时同时返回本周与下周，便于预告维护（无需翻周拷贝数据）。"""
+    """每周餐品槽位：不传参数时同时返回上周、本周与下周。上周供回看，本周与下周用于排菜。"""
     from app.services.meal_period.normalize import normalize_meal_period
 
     _, store_id = require_admin_tenant_store(db, admin_username=admin_username, store_id=store_id)

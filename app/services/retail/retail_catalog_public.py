@@ -14,6 +14,7 @@ from app.services.admin.retail_category_admin_service import list_retail_categor
 from app.services.retail.retail_delivery_fee import build_category_delivery_hint
 from app.services.retail.retail_catalog_repo import load_skus_by_spu_ids, load_spus_by_ids
 from app.services.retail.retail_display import decimal_to_str_money, retail_gallery_cover, retail_price_range_yuan
+from app.services.retail.retail_spec import apparel_color_size
 from app.services.retail.retail_stock_service import RetailProductStockSnapshot, get_retail_stock_snapshots
 from app.services.shared.image_url_service import image_list_thumb_url
 from sqlalchemy import select
@@ -123,13 +124,24 @@ def list_retail_menu_public(db: Session, *, store_id: int) -> list[dict]:
 
 
 def _sku_public_dump(
-    sku: StoreRetailProduct, *, snap: RetailProductStockSnapshot | None
+    sku: StoreRetailProduct,
+    *,
+    snap: RetailProductStockSnapshot | None,
+    apparel: bool = False,
 ) -> dict:
     sold = int(snap.sold_count) if snap else 0
     remaining = snap.available if snap else None
+    color, size = apparel_color_size(
+        apparel=apparel,
+        spec_label=sku.spec_label,
+        spec_color=sku.spec_color,
+        spec_size=sku.spec_size,
+    )
     return {
         "id": int(sku.id),
         "spec_label": sku.spec_label,
+        "spec_color": color,
+        "spec_size": size,
         "sku_code": sku.sku_code,
         "unit_price_yuan": decimal_to_str_money(sku.unit_price_yuan),
         "list_price_yuan": decimal_to_str_money(sku.list_price_yuan),
@@ -148,10 +160,12 @@ def get_retail_spu_detail_public(db: Session, *, store_id: int, spu_id: int) -> 
         return None
     if not bool(spu.is_on_shelf):
         return None
+    apparel = False
     if spu.category_id is not None:
         cat = db.get(StoreRetailCategory, int(spu.category_id))
         if not cat or not bool(cat.is_active) or int(cat.store_id) != int(store_id):
             return None
+        apparel = "服装" in (cat.name or "")
 
     skus = load_skus_by_spu_ids(db, store_id=store_id, spu_ids=[int(spu_id)], shelf_only=True).get(
         int(spu_id), []
@@ -178,7 +192,7 @@ def get_retail_spu_detail_public(db: Session, *, store_id: int, spu_id: int) -> 
         "cover_image_thumb_url": image_list_thumb_url(cover) if cover else None,
         "price_min_yuan": price_min,
         "price_max_yuan": price_max,
-        "skus": [_sku_public_dump(s, snap=stock_map.get(int(s.id))) for s in sellable],
+        "skus": [_sku_public_dump(s, snap=stock_map.get(int(s.id)), apparel=apparel) for s in sellable],
     }
 
 

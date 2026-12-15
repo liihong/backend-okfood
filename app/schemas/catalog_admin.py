@@ -183,6 +183,8 @@ class StoreRetailSkuOut(BaseModel):
     spu_id: int
     sku_code: str | None
     spec_label: str | None
+    spec_color: str | None = None
+    spec_size: str | None = None
     unit_price_yuan: str
     list_price_yuan: str | None
     sort_order: int
@@ -199,6 +201,8 @@ class StoreRetailSkuCreateIn(BaseModel):
     spu_id: int = Field(..., ge=1)
     sku_code: str | None = Field(None, max_length=64)
     spec_label: str | None = Field(None, max_length=128)
+    spec_color: str | None = Field(None, max_length=32, description="颜色；空则仍只用规格名")
+    spec_size: str | None = Field(None, max_length=32, description="尺码；空则仍只用规格名")
     unit_price_yuan: Decimal = Field(..., ge=Decimal("0"), max_digits=12, decimal_places=2)
     list_price_yuan: Decimal | None = Field(None, ge=Decimal("0"), max_digits=12, decimal_places=2)
     sort_order: int = Field(default=0, ge=0)
@@ -210,6 +214,8 @@ class StoreRetailSkuPatchIn(BaseModel):
     spu_id: int | None = Field(None, ge=1)
     sku_code: str | None = Field(None, max_length=64)
     spec_label: str | None = Field(None, max_length=128)
+    spec_color: str | None = Field(None, max_length=32, description="颜色；空则仍只用规格名")
+    spec_size: str | None = Field(None, max_length=32, description="尺码；空则仍只用规格名")
     unit_price_yuan: Decimal | None = Field(None, ge=Decimal("0"), max_digits=12, decimal_places=2)
     list_price_yuan: Decimal | None = Field(None, ge=Decimal("0"), max_digits=12, decimal_places=2)
     sort_order: int | None = Field(None, ge=0)
@@ -223,6 +229,8 @@ class StoreRetailSkuUpsertIn(BaseModel):
     id: int | None = Field(None, ge=1, description="已有 SKU id；新建留空")
     sku_code: str | None = Field(None, max_length=64)
     spec_label: str | None = Field(None, max_length=128)
+    spec_color: str | None = Field(None, max_length=32, description="颜色；空则仍只用规格名")
+    spec_size: str | None = Field(None, max_length=32, description="尺码；空则仍只用规格名")
     unit_price_yuan: Decimal = Field(..., ge=Decimal("0"), max_digits=12, decimal_places=2)
     list_price_yuan: Decimal | None = Field(None, ge=Decimal("0"), max_digits=12, decimal_places=2)
     sort_order: int = Field(default=0, ge=0)
