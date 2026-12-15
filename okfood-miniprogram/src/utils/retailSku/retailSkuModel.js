@@ -47,14 +47,33 @@ export function pickDefaultRetailSku(skus) {
   return list.find(isRetailSkuSelectable) || list[0] || null
 }
 
+/**
+ * 线上历史数据只有规格名「蓝色 / S」。没有单独的颜色、尺码字段时，按这个格式拆开。
+ * @param {RetailSkuPublic|null|undefined} sku
+ * @returns {{ color: string, size: string } | null}
+ */
+function axesFromSpecLabel(sku) {
+  const label = String(sku?.spec_label || '').trim()
+  const parts = label.split(' / ')
+  if (parts.length !== 2) return null
+  const color = parts[0].trim()
+  const size = parts[1].trim()
+  if (!color || !size) return null
+  return { color, size }
+}
+
 /** @param {RetailSkuPublic|null|undefined} sku */
 export function retailSkuColor(sku) {
-  return String(sku?.spec_color || '').trim()
+  const explicit = String(sku?.spec_color || '').trim()
+  if (explicit) return explicit
+  return axesFromSpecLabel(sku)?.color || ''
 }
 
 /** @param {RetailSkuPublic|null|undefined} sku */
 export function retailSkuSize(sku) {
-  return String(sku?.spec_size || '').trim()
+  const explicit = String(sku?.spec_size || '').trim()
+  if (explicit) return explicit
+  return axesFromSpecLabel(sku)?.size || ''
 }
 
 /**
@@ -102,8 +121,12 @@ export function findRetailSkuByAxes(skus, color, size) {
  * @param {RetailSkuPublic[]} skus
  */
 export function retailSkuUsesSizeList(skus) {
-  const axes = buildRetailSpecAxes(skus)
-  return axes.mode === 'matrix' && axes.sizes.length > 0
+  const list = Array.isArray(skus) ? skus : []
+  if (list.length < 2) return false
+  const axes = buildRetailSpecAxes(list)
+  if (!(axes.mode === 'matrix' && axes.colors.length > 0 && axes.sizes.length > 0)) return false
+  // 有一条对不上颜色+尺码时，保持原来的规格芯片，避免把普通商品拆乱
+  return list.every((sku) => retailSkuColor(sku) && retailSkuSize(sku))
 }
 
 /**
