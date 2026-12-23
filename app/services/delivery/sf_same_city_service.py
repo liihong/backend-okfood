@@ -399,11 +399,14 @@ def _build_aggs(
             if not is_del and mem.id in m_by_id:
                 u = int(effective_daily_meal_units(m_by_id[mem.id]))
             addr = default_by_id.get(mem.id)
+            # 顺丰收件联系人：与地址管理中的收件人/联系电话一致，不用会员登录手机号
+            recv_nm = ((addr.contact_name if addr else "") or (mem.name or "")).strip()
+            recv_tel = ((addr.contact_phone if addr else "") or (mem.phone or "")).strip()
             a.sub_lines.append(
                 {
                     "member_id": int(mem.id),
-                    "name": mem.name,
-                    "phone": mem.phone,
+                    "name": recv_nm,
+                    "phone": recv_tel,
                     "units": u,
                     "is_delivered": is_del,
                     "remarks": _member_line_remarks(mem, addr),
@@ -438,8 +441,8 @@ def _build_aggs(
                 "id": int(o.id),
                 "label": label,
                 "qty": qty,
-                "member_name": (mem.name or "").strip() or "会员",
-                "member_phone": (mem.phone or "").strip(),
+                "member_name": ((aaddr.contact_name or "") or (mem.name or "")).strip() or "会员",
+                "member_phone": ((aaddr.contact_phone or "") or (mem.phone or "")).strip(),
             }
         )
 
@@ -515,8 +518,11 @@ def _agg_to_row(
         tels.append(sng.get("member_phone", ""))
     names = [n for n in names if n]
     tels = [t for t in tels if t]
-    rname = "、".join(dict.fromkeys(names)) if names else ((maddr.contact_name if maddr else "") or "收件人")
-    rphone = tels[0] if tels else ((maddr.contact_phone if maddr else "") or "")
+    addr_recv_name = (maddr.contact_name or "").strip() if maddr else ""
+    addr_recv_phone = (maddr.contact_phone or "").strip() if maddr else ""
+    rname = "、".join(dict.fromkeys(names)) if names else (addr_recv_name or "收件人")
+    # 默认停靠点地址的 contact_phone 优先（代人点餐时常与登录号不同）
+    rphone = addr_recv_phone or (tels[0] if tels else "")
 
     rmk: list[str] = []
     for x in a.sub_lines:

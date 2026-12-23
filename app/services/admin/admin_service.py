@@ -2096,6 +2096,25 @@ def _paid_single_retail_portions_by_dates(
     return paid_single_retail_portions_by_dates(db, dates, store_id=int(store_id), meal_period=period)
 
 
+def _paid_single_retail_pickup_and_delivery_by_dates(
+    db: Session, dates: list[date], *, store_id: int, meal_period: str = "lunch"
+) -> dict[date, tuple[int, int]]:
+    """批量查询多日零售自提 / 需配送份数；占用口径与总量函数一致。"""
+    from app.services.admin.menu_day_stock_service import paid_single_retail_pickup_and_delivery_by_dates
+    from app.services.meal_period.normalize import normalize_meal_period
+
+    period = normalize_meal_period(meal_period)
+    return paid_single_retail_pickup_and_delivery_by_dates(
+        db, dates, store_id=int(store_id), meal_period=period
+    )
+
+
+def _retail_split_qty(split_map: dict[date, tuple[int, int]], d: date) -> tuple[int, int]:
+    """取出某日 (零售自提, 零售需配送)；缺日按 0。"""
+    pickup, delivery = split_map.get(d, (0, 0))
+    return int(pickup), int(delivery)
+
+
 def _dashboard_day_prep_metrics_out(m: DeliverySheetDayMetrics) -> DashboardDayPrepMetricsOut:
     return DashboardDayPrepMetricsOut(
         home_pending_meal_total=int(m.home_pending_meal_total),
@@ -2168,6 +2187,7 @@ def _dashboard_meal_period_stock_fields(
     from app.services.admin.day_stock_service import get_day_stock_breakdown, resolve_single_stock_remaining_display
     from app.services.delivery.delivery_sheet_service import delivery_sheet_metrics_for_period
     from app.services.admin.menu_day_stock_service import (
+        paid_single_retail_pickup_and_delivery_by_dates,
         paid_single_retail_portions_by_dates,
         weekly_menu_dinner_day_total_stock,
         weekly_menu_lunch_day_total_stock,
@@ -2215,6 +2235,15 @@ def _dashboard_meal_period_stock_fields(
     tomorrow_dinner_retail = paid_single_retail_portions_by_dates(
         db, [day_after], store_id=sid, meal_period=MealPeriod.DINNER.value
     )
+    dinner_retail_split = paid_single_retail_pickup_and_delivery_by_dates(
+        db, [anchor, day_after], store_id=sid, meal_period=MealPeriod.DINNER.value
+    )
+    today_dinner_retail_pickup, today_dinner_retail_delivery = _retail_split_qty(
+        dinner_retail_split, anchor
+    )
+    tomorrow_dinner_retail_pickup, tomorrow_dinner_retail_delivery = _retail_split_qty(
+        dinner_retail_split, day_after
+    )
     return {
         "today_lunch_waste_total": lunch_bd.waste_total,
         "today_lunch_remaining": resolve_single_stock_remaining_display(
@@ -2234,6 +2263,10 @@ def _dashboard_meal_period_stock_fields(
         ),
         "today_dinner_single_retail_total_quantity": dinner_bd.single_retail_total,
         "tomorrow_dinner_single_retail_total_quantity": int(tomorrow_dinner_retail.get(day_after, 0)),
+        "today_dinner_single_retail_pickup_quantity": today_dinner_retail_pickup,
+        "today_dinner_single_retail_delivery_quantity": today_dinner_retail_delivery,
+        "tomorrow_dinner_single_retail_pickup_quantity": tomorrow_dinner_retail_pickup,
+        "tomorrow_dinner_single_retail_delivery_quantity": tomorrow_dinner_retail_delivery,
         "today_dinner_waste_total": dinner_bd.waste_total,
         "today_dinner_remaining": resolve_single_stock_remaining_display(
             dinner_bd,
@@ -2466,6 +2499,16 @@ def dashboard_meal_summary(
                 store_id=sid,
                 meal_period=MealPeriod.LUNCH.value,
             )
+            lunch_retail_split = _paid_single_retail_pickup_and_delivery_by_dates(
+                db,
+                [anchor, day_after],
+                store_id=sid,
+                meal_period=MealPeriod.LUNCH.value,
+            )
+            today_retail_pickup, today_retail_delivery = _retail_split_qty(lunch_retail_split, anchor)
+            tomorrow_retail_pickup, tomorrow_retail_delivery = _retail_split_qty(
+                lunch_retail_split, day_after
+            )
             snap_out = DashboardMealSummaryOut(
                 shanghai_today=cal_today,
                 business_anchor_date=anchor,
@@ -2476,6 +2519,10 @@ def dashboard_meal_summary(
                 today_expire_one_unit_members=int(row.today_expire_one_unit_members),
                 today_single_retail_total_quantity=int(today_single_retail.get(anchor, 0)),
                 tomorrow_single_retail_total_quantity=int(today_single_retail.get(day_after, 0)),
+                today_single_retail_pickup_quantity=today_retail_pickup,
+                today_single_retail_delivery_quantity=today_retail_delivery,
+                tomorrow_single_retail_pickup_quantity=tomorrow_retail_pickup,
+                tomorrow_single_retail_delivery_quantity=tomorrow_retail_delivery,
                 **mem_kw,
                 tomorrow_first_meal_new_members=t_first,
                 today_meals_week_over_week_caption=today_wow_cap,
@@ -2519,6 +2566,13 @@ def dashboard_meal_summary(
     single_retail_map = _paid_single_retail_portions_by_dates(
         db, [anchor, day_after], store_id=sid, meal_period=MealPeriod.LUNCH.value
     )
+    lunch_retail_split = _paid_single_retail_pickup_and_delivery_by_dates(
+        db, [anchor, day_after], store_id=sid, meal_period=MealPeriod.LUNCH.value
+    )
+    today_retail_pickup, today_retail_delivery = _retail_split_qty(lunch_retail_split, anchor)
+    tomorrow_retail_pickup, tomorrow_retail_delivery = _retail_split_qty(
+        lunch_retail_split, day_after
+    )
 
     out = DashboardMealSummaryOut(
         shanghai_today=cal_today,
@@ -2530,6 +2584,10 @@ def dashboard_meal_summary(
         today_expire_one_unit_members=te,
         today_single_retail_total_quantity=int(single_retail_map.get(anchor, 0)),
         tomorrow_single_retail_total_quantity=int(single_retail_map.get(day_after, 0)),
+        today_single_retail_pickup_quantity=today_retail_pickup,
+        today_single_retail_delivery_quantity=today_retail_delivery,
+        tomorrow_single_retail_pickup_quantity=tomorrow_retail_pickup,
+        tomorrow_single_retail_delivery_quantity=tomorrow_retail_delivery,
         **mem_kw,
         tomorrow_first_meal_new_members=t_first,
         today_meals_week_over_week_caption=today_wow_cap,
@@ -2584,6 +2642,10 @@ def dashboard_meal_summary(
             today_expire_one_unit_members=out.today_expire_one_unit_members,
             today_single_retail_total_quantity=out.today_single_retail_total_quantity,
             tomorrow_single_retail_total_quantity=out.tomorrow_single_retail_total_quantity,
+            today_single_retail_pickup_quantity=out.today_single_retail_pickup_quantity,
+            today_single_retail_delivery_quantity=out.today_single_retail_delivery_quantity,
+            tomorrow_single_retail_pickup_quantity=out.tomorrow_single_retail_pickup_quantity,
+            tomorrow_single_retail_delivery_quantity=out.tomorrow_single_retail_delivery_quantity,
             total_members=out.total_members,
             active_weekly_members=out.active_weekly_members,
             expired_weekly_members=out.expired_weekly_members,
@@ -2609,6 +2671,10 @@ def dashboard_meal_summary(
             day_after_tomorrow_dinner_menu_day_total_stock=out.day_after_tomorrow_dinner_menu_day_total_stock,
             today_dinner_single_retail_total_quantity=out.today_dinner_single_retail_total_quantity,
             tomorrow_dinner_single_retail_total_quantity=out.tomorrow_dinner_single_retail_total_quantity,
+            today_dinner_single_retail_pickup_quantity=out.today_dinner_single_retail_pickup_quantity,
+            today_dinner_single_retail_delivery_quantity=out.today_dinner_single_retail_delivery_quantity,
+            tomorrow_dinner_single_retail_pickup_quantity=out.tomorrow_dinner_single_retail_pickup_quantity,
+            tomorrow_dinner_single_retail_delivery_quantity=out.tomorrow_dinner_single_retail_delivery_quantity,
             today_dinner_waste_total=out.today_dinner_waste_total,
             today_dinner_remaining=out.today_dinner_remaining,
             today_dinner_prep_metrics=out.today_dinner_prep_metrics,

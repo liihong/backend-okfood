@@ -872,6 +872,18 @@ class DashboardMealSummaryOut(BaseModel):
         ge=0,
         description="锚定日次日单次零售占用库存份数，口径与 today_single_retail_total_quantity 一致",
     )
+    today_single_retail_pickup_quantity: int = Field(
+        0, ge=0, description="锚定日午餐零售自提占用份数；营业概览计入自提"
+    )
+    today_single_retail_delivery_quantity: int = Field(
+        0, ge=0, description="锚定日午餐零售需配送占用份数；营业概览「零售」只计此项"
+    )
+    tomorrow_single_retail_pickup_quantity: int = Field(
+        0, ge=0, description="锚定日次日午餐零售自提占用份数；营业概览计入自提"
+    )
+    tomorrow_single_retail_delivery_quantity: int = Field(
+        0, ge=0, description="锚定日次日午餐零售需配送占用份数；营业概览「零售」只计此项"
+    )
     total_members: int = Field(
         ...,
         ge=0,
@@ -981,6 +993,18 @@ class DashboardMealSummaryOut(BaseModel):
     )
     today_dinner_single_retail_total_quantity: int = Field(0, ge=0, description="锚定日晚餐单次零售占用份数")
     tomorrow_dinner_single_retail_total_quantity: int = Field(0, ge=0, description="锚定日次日晚餐单次零售占用份数")
+    today_dinner_single_retail_pickup_quantity: int = Field(
+        0, ge=0, description="锚定日晚餐零售自提占用份数；营业概览计入自提"
+    )
+    today_dinner_single_retail_delivery_quantity: int = Field(
+        0, ge=0, description="锚定日晚餐零售需配送占用份数；营业概览「零售」只计此项"
+    )
+    tomorrow_dinner_single_retail_pickup_quantity: int = Field(
+        0, ge=0, description="锚定日次日晚餐零售自提占用份数；营业概览计入自提"
+    )
+    tomorrow_dinner_single_retail_delivery_quantity: int = Field(
+        0, ge=0, description="锚定日次日晚餐零售需配送占用份数；营业概览「零售」只计此项"
+    )
     today_dinner_waste_total: int = Field(0, ge=0, description="锚定日晚餐损耗流水合计")
     today_dinner_remaining: int | None = Field(None, ge=0, description="锚定日晚餐剩余可售")
     today_dinner_prep_metrics: DashboardDayPrepMetricsOut = Field(

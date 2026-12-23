@@ -265,6 +265,49 @@ def paid_single_retail_portions_by_dates(
     return out
 
 
+def paid_single_retail_pickup_and_delivery_by_dates(
+    db: Session, dates: Iterable[date], *, store_id: int, meal_period: str = DEFAULT_MEAL_PERIOD
+) -> dict[date, tuple[int, int]]:
+    """供餐日单次零售占用拆分：返回 (门店自提份数, 需配送份数)。
+
+    占用口径与 ``paid_single_retail_portions_by_dates`` 相同；仅按 ``store_pickup`` 拆开，
+    供营业概览把零售自提计入自提、零售只展示需配送单。
+    """
+    uniq = list(dict.fromkeys(dates))
+    if not uniq:
+        return {}
+    sid = int(store_id)
+    period = normalize_meal_period(meal_period)
+
+    rows = db.execute(
+        select(
+            SingleMealOrder.delivery_date,
+            SingleMealOrder.store_pickup,
+            func.coalesce(func.sum(SingleMealOrder.quantity), 0),
+        )
+        .where(
+            SingleMealOrder.delivery_date.in_(uniq),
+            SingleMealOrder.meal_period == period,
+            *_single_retail_inventory_scope_filters(store_id=sid),
+        )
+        .group_by(SingleMealOrder.delivery_date, SingleMealOrder.store_pickup)
+    ).all()
+    out = {d: (0, 0) for d in uniq}
+    pickup_map = {d: 0 for d in uniq}
+    delivery_map = {d: 0 for d in uniq}
+    for d, store_pickup, qty in rows:
+        if d is None:
+            continue
+        n = int(qty or 0)
+        if bool(store_pickup):
+            pickup_map[d] = pickup_map.get(d, 0) + n
+        else:
+            delivery_map[d] = delivery_map.get(d, 0) + n
+    for d in uniq:
+        out[d] = (int(pickup_map.get(d, 0)), int(delivery_map.get(d, 0)))
+    return out
+
+
 def resolve_dishes_for_dates_batch(
     db: Session,
     dates: Iterable[date],

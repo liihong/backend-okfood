@@ -49,6 +49,32 @@ function prepMetricsBreakdown(m) {
   return { total: hp + hd + pu, delivery: hp + hd, pickup: pu }
 }
 
+/**
+ * 营业概览零售拆分：自提含零售自提，零售只计需配送单。
+ * 新字段缺失时回退占用总数，避免旧接口把零售显示成 0。
+ * @param {Record<string, unknown> | null} meta
+ * @param {string} splitKey
+ * @param {string} totalKey
+ * @param {'pickup' | 'delivery'} kind
+ */
+function overviewRetailSplitCount(meta, splitKey, totalKey, kind) {
+  if (!meta) return 0
+  const splitRaw = meta[splitKey]
+  if (splitRaw != null && splitRaw !== '') {
+    const n = Number(splitRaw)
+    return Number.isFinite(n) ? Math.max(0, Math.trunc(n)) : 0
+  }
+  if (kind === 'pickup') return 0
+  const total = Number(meta[totalKey])
+  return Number.isFinite(total) ? Math.max(0, Math.trunc(total)) : 0
+}
+
+/** @param {number | null} subscriptionPickup @param {number} retailPickup */
+function overviewPickupWithRetail(subscriptionPickup, retailPickup) {
+  if (subscriptionPickup == null) return null
+  return Math.trunc(Number(subscriptionPickup)) + Math.max(0, Math.trunc(Number(retailPickup) || 0))
+}
+
 const summaryIsLiveToday = computed(() => {
   const m = summaryMeta.value
   if (!m) return true
@@ -297,9 +323,23 @@ const summarySlice = computed(() => ({
 /** 当日已消费殆尽的末次出餐份数（份数，非人数） */
 const expireMealPortions = computed(() => Number(dashboardStats.value[4]?.value) || 0)
 
-/** 今日单次零售总计数量（dashboard-summary.today_single_retail_total_quantity） */
-const todaySingleRetailTotalCount = computed(
-  () => Number(summaryMeta.value?.today_single_retail_total_quantity) || 0,
+/** 今日午餐零售自提（计入自提） */
+const todayLunchRetailPickupCount = computed(() =>
+  overviewRetailSplitCount(
+    summaryMeta.value,
+    'today_single_retail_pickup_quantity',
+    'today_single_retail_total_quantity',
+    'pickup',
+  ),
+)
+/** 今日午餐零售：只统计需要配送的单 */
+const todaySingleRetailTotalCount = computed(() =>
+  overviewRetailSplitCount(
+    summaryMeta.value,
+    'today_single_retail_delivery_quantity',
+    'today_single_retail_total_quantity',
+    'delivery',
+  ),
 )
 const todayLunchWasteTotal = computed(() => Number(summaryMeta.value?.today_lunch_waste_total) || 0)
 /** 午餐顶卡「单次可售剩余」← today_lunch_remaining（与小程序 single_stock_remaining 同源，仅服务端返回值） */
@@ -324,12 +364,25 @@ const todayDinnerDelivery = computed(() => {
   const b = prepMetricsBreakdown(todayDinnerPrepMetrics.value)
   return b != null ? b.delivery : null
 })
+const todayDinnerRetailPickupCount = computed(() =>
+  overviewRetailSplitCount(
+    summaryMeta.value,
+    'today_dinner_single_retail_pickup_quantity',
+    'today_dinner_single_retail_total_quantity',
+    'pickup',
+  ),
+)
 const todayDinnerPickup = computed(() => {
   const b = prepMetricsBreakdown(todayDinnerPrepMetrics.value)
-  return b != null ? b.pickup : null
+  return overviewPickupWithRetail(b != null ? b.pickup : null, todayDinnerRetailPickupCount.value)
 })
-const todayDinnerRetail = computed(
-  () => Number(summaryMeta.value?.today_dinner_single_retail_total_quantity) || 0,
+const todayDinnerRetail = computed(() =>
+  overviewRetailSplitCount(
+    summaryMeta.value,
+    'today_dinner_single_retail_delivery_quantity',
+    'today_dinner_single_retail_total_quantity',
+    'delivery',
+  ),
 )
 const todayDinnerWasteTotal = computed(() => Number(summaryMeta.value?.today_dinner_waste_total) || 0)
 const todayDinnerRemaining = computed(() => {
@@ -377,9 +430,23 @@ function openDinnerStockAdjust() {
   })
 }
 
-/** 明日单次零售：锚定日次日已支付单次零售份数（dashboard-summary.tomorrow_single_retail_total_quantity） */
-const tomorrowSingleRetailTotalCount = computed(
-  () => Number(summaryMeta.value?.tomorrow_single_retail_total_quantity) || 0,
+/** 明日午餐零售自提（计入自提） */
+const tomorrowLunchRetailPickupCount = computed(() =>
+  overviewRetailSplitCount(
+    summaryMeta.value,
+    'tomorrow_single_retail_pickup_quantity',
+    'tomorrow_single_retail_total_quantity',
+    'pickup',
+  ),
+)
+/** 明日午餐零售：只统计需要配送的单 */
+const tomorrowSingleRetailTotalCount = computed(() =>
+  overviewRetailSplitCount(
+    summaryMeta.value,
+    'tomorrow_single_retail_delivery_quantity',
+    'tomorrow_single_retail_total_quantity',
+    'delivery',
+  ),
 )
 
 /** 午餐顶卡「后厨产出量」← today_menu_day_total_stock（meal_period=lunch；改晚餐总数不得影响本字段） */
@@ -438,7 +505,7 @@ const businessAnchorDayAfterTomorrowIso = computed(() =>
   businessAnchorTomorrowIso.value ? addOneDayIso(businessAnchorTomorrowIso.value) : '',
 )
 
-/** 配送餐=到家待送达+已送达；自提=门店自提分组 */
+/** 配送餐=到家待送达+已送达；自提=订阅自提+零售自提 */
 const todayMealsDelivery = computed(() => {
   const b = prepMetricsBreakdown(todayPrepMetrics.value)
   if (b != null) return b.delivery
@@ -446,11 +513,10 @@ const todayMealsDelivery = computed(() => {
 })
 const todayMealsPickup = computed(() => {
   const b = prepMetricsBreakdown(todayPrepMetrics.value)
-  if (b != null) return b.pickup
-  return null
+  return overviewPickupWithRetail(b != null ? b.pickup : null, todayLunchRetailPickupCount.value)
 })
 
-/** 今日已售出 = 同城配送 + 门店自提 + 单次零售 */
+/** 今日已售出 = 同城配送 + 自提（含零售自提） + 需配送零售 */
 const todaySoldTotal = computed(() => {
   if (todayMealsDelivery.value == null || todayMealsPickup.value == null) return null
   return (
@@ -460,14 +526,15 @@ const todaySoldTotal = computed(() => {
   )
 })
 
-/** 明日顶卡「总销售量」= 明日配送份数 + 明日单次零售 + 明日门店自提 */
+/** 明日顶卡「总销售量」= 明日配送份数 + 明日需配送零售 + 明日自提（含零售自提） */
 const cardTomorrowPrepTotal = computed(() => {
   const b = prepMetricsBreakdown(tomorrowPrepMetrics.value)
   const retail = tomorrowSingleRetailTotalCount.value
   if (b != null) {
+    const pickup = tomorrowPrepPickup.value
     return Math.max(
       0,
-      Math.trunc(b.delivery) + Math.trunc(retail) + Math.trunc(b.pickup),
+      Math.trunc(b.delivery) + Math.trunc(retail) + Math.trunc(Number(pickup) || 0),
     )
   }
   return Number(dashboardStats.value[3]?.value) || 0
@@ -480,11 +547,10 @@ const tomorrowPrepDelivery = computed(() => {
 })
 const tomorrowPrepPickup = computed(() => {
   const b = prepMetricsBreakdown(tomorrowPrepMetrics.value)
-  if (b != null) return b.pickup
-  return null
+  return overviewPickupWithRetail(b != null ? b.pickup : null, tomorrowLunchRetailPickupCount.value)
 })
 
-/** 明日可卖数量 = 次日日总份数 − 配送 − 自提 − 单次零售（未配置日总份数时为 null） */
+/** 明日可卖数量 = 次日日总份数 − 配送 − 自提（含零售自提） − 需配送零售（未配置日总份数时为 null） */
 const tomorrowSellableQuantity = computed(() => {
   const stock = menuDayTotalStockTomorrow.value
   if (stock == null) return null
@@ -512,12 +578,25 @@ const tomorrowDinnerDelivery = computed(() => {
   const b = prepMetricsBreakdown(tomorrowDinnerPrepMetrics.value)
   return b != null ? b.delivery : null
 })
+const tomorrowDinnerRetailPickupCount = computed(() =>
+  overviewRetailSplitCount(
+    summaryMeta.value,
+    'tomorrow_dinner_single_retail_pickup_quantity',
+    'tomorrow_dinner_single_retail_total_quantity',
+    'pickup',
+  ),
+)
 const tomorrowDinnerPickup = computed(() => {
   const b = prepMetricsBreakdown(tomorrowDinnerPrepMetrics.value)
-  return b != null ? b.pickup : null
+  return overviewPickupWithRetail(b != null ? b.pickup : null, tomorrowDinnerRetailPickupCount.value)
 })
-const tomorrowDinnerRetail = computed(
-  () => Number(summaryMeta.value?.tomorrow_dinner_single_retail_total_quantity) || 0,
+const tomorrowDinnerRetail = computed(() =>
+  overviewRetailSplitCount(
+    summaryMeta.value,
+    'tomorrow_dinner_single_retail_delivery_quantity',
+    'tomorrow_dinner_single_retail_total_quantity',
+    'delivery',
+  ),
 )
 const tomorrowDinnerSoldTotal = computed(() => {
   if (tomorrowDinnerDelivery.value == null || tomorrowDinnerPickup.value == null) return null
