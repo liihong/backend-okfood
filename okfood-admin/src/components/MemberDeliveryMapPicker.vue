@@ -4,8 +4,13 @@
  */
 import { ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { loadAmapOnce } from '../utils/amapLoader.js'
+import { apiJson } from '../admin/core.js'
 
+/** 门店未配置坐标时的兜底中心（新乡） */
 const XINXIANG_CENTER = [113.9268, 35.303]
+const FALLBACK_MAP_ZOOM = 12
+const STORE_MAP_ZOOM = 14
+const FALLBACK_SEARCH_CITY = '新乡市'
 
 function memberPickPinIconDataUrl() {
   const svg =
@@ -59,6 +64,62 @@ let geocoder = null
 let resizeObs = null
 /** @type {IntersectionObserver | null} */
 let visibleObs = null
+/** 门店 GCJ-02 锚点（来自门店配置） */
+let storeAnchor = null
+/** 高德 POI/联想搜索限定城市（由门店坐标逆地理得出） */
+let mapSearchCity = FALLBACK_SEARCH_CITY
+
+async function loadStoreAnchorFromConfig() {
+  storeAnchor = null
+  try {
+    const cfg = await apiJson('/api/admin/store-config', {}, { auth: true })
+    const lng = cfg?.store_lng != null ? Number(cfg.store_lng) : NaN
+    const lat = cfg?.store_lat != null ? Number(cfg.store_lat) : NaN
+    if (Number.isFinite(lng) && Number.isFinite(lat)) {
+      storeAnchor = { lng, lat }
+    }
+  } catch {
+    storeAnchor = null
+  }
+}
+
+function cityNameFromRegeocode(regeocode) {
+  if (!regeocode || typeof regeocode !== 'object') return ''
+  const ac = regeocode.addressComponent || {}
+  const pick = (v) => {
+    if (typeof v === 'string' && v.trim()) return v.trim()
+    if (Array.isArray(v) && v.length && String(v[0]).trim()) return String(v[0]).trim()
+    return ''
+  }
+  return pick(ac.city) || pick(ac.province) || ''
+}
+
+function geocodeCityName(lng, lat) {
+  return new Promise((resolve) => {
+    if (!geocoder || !Number.isFinite(lng) || !Number.isFinite(lat)) {
+      resolve('')
+      return
+    }
+    geocoder.getAddress([lng, lat], (status, result) => {
+      if (status !== 'complete' || !result?.regeocode) {
+        resolve('')
+        return
+      }
+      resolve(cityNameFromRegeocode(result.regeocode))
+    })
+  })
+}
+
+function defaultMapCenter(hasPoint, lng, lat) {
+  if (hasPoint) return [lng, lat]
+  if (storeAnchor) return [storeAnchor.lng, storeAnchor.lat]
+  return [...XINXIANG_CENTER]
+}
+
+function defaultMapZoom(hasPoint) {
+  if (hasPoint) return 16
+  return storeAnchor ? STORE_MAP_ZOOM : FALLBACK_MAP_ZOOM
+}
 
 /** 弹窗动画 / display:none 切换后容器才有尺寸，需多次 resize 才能出图 */
 function scheduleMapResize() {
@@ -151,7 +212,23 @@ function bindMarkerDragEnd(m) {
   })
 }
 
-/** 高德联想要绑在原生 input 上；el-input 的 id 有时落在外层 */
+/** 高德 AutoComplete 必须绑原生 input；弹窗内偶发晚于地图挂载 */
+async function resolveNativeSearchInput(maxTries = 8) {
+  for (let i = 0; i < maxTries; i += 1) {
+    await nextTick()
+    const el = document.getElementById(props.searchInputId)
+    if (el) {
+      if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return el
+      const inner = el.querySelector('input, textarea')
+      if (inner) return inner
+    }
+    if (i < maxTries - 1) {
+      await new Promise((r) => setTimeout(r, 40))
+    }
+  }
+  return null
+}
+
 function nativeSearchInput() {
   const el = document.getElementById(props.searchInputId)
   if (!el) return null
@@ -198,12 +275,20 @@ async function initMap() {
   resizeObs?.disconnect()
   resizeObs = null
 
+  await loadStoreAnchorFromConfig()
+
   const AMap = await loadAmapOnce(amapKey, amapSecurity, [])
   await new Promise((resolve) => {
     AMap.plugin(['AMap.PlaceSearch', 'AMap.AutoComplete', 'AMap.Geocoder'], () => resolve())
   })
 
   geocoder = new AMap.Geocoder({ city: '全国', radius: 300, extensions: 'all' })
+
+  mapSearchCity = FALLBACK_SEARCH_CITY
+  if (storeAnchor) {
+    const cityFromStore = await geocodeCityName(storeAnchor.lng, storeAnchor.lat)
+    if (cityFromStore) mapSearchCity = cityFromStore
+  }
 
   if (map) {
     try {
@@ -219,10 +304,10 @@ async function initMap() {
   const lng = parseCoord(props.lngStr)
   const lat = parseCoord(props.latStr)
   const hasPoint = Number.isFinite(lng) && Number.isFinite(lat)
-  const center = hasPoint ? [lng, lat] : [...XINXIANG_CENTER]
+  const center = defaultMapCenter(hasPoint, lng, lat)
 
   map = new AMap.Map(mapEl.value, {
-    zoom: hasPoint ? 16 : 12,
+    zoom: defaultMapZoom(hasPoint),
     center,
     viewMode: '2D',
     mapStyle: 'amap://styles/normal',
@@ -247,25 +332,21 @@ async function initMap() {
     map.add(marker)
   }
 
+  const searchCity = mapSearchCity || FALLBACK_SEARCH_CITY
   placeSearch = new AMap.PlaceSearch({
-    city: '新乡市',
-    citylimit: false,
+    city: searchCity,
+    citylimit: true,
     pageSize: 10,
     pageIndex: 1,
     extensions: 'all',
   })
 
-  await nextTick()
-  let inputEl = nativeSearchInput()
-  if (!inputEl) {
-    await nextTick()
-    inputEl = nativeSearchInput()
-  }
+  const inputEl = await resolveNativeSearchInput()
   if (inputEl) {
     autoComplete = new AMap.AutoComplete({
       input: inputEl,
-      city: '新乡市',
-      citylimit: false,
+      city: searchCity,
+      citylimit: true,
       datatype: 'all',
     })
     autoComplete.on('select', (e) => {
@@ -420,7 +501,10 @@ function searchByGeocode(kw) {
     warnSearchMiss()
     return
   }
-  const query = kw.includes('新乡') ? kw : `新乡市${kw}`
+  const cityLabel = (mapSearchCity || FALLBACK_SEARCH_CITY).trim()
+  const cityStem = cityLabel.replace(/市$/, '')
+  const query =
+    cityStem && !kw.includes(cityStem) ? `${cityLabel}${kw}` : kw
   const accept = (status, result, allowRetry) => {
     const geo = status === 'complete' ? result?.geocodes?.[0] : null
     const pos = coordsOf(geo?.location)
@@ -505,12 +589,13 @@ onUnmounted(() => {
     </p>
     <template v-else>
       <div class="mdmp-search">
-        <el-input
+        <!-- 原生 input：高德 AutoComplete 联想列表须直接绑输入框，避免 el-input 包装导致下拉不出现 -->
+        <input
           :id="searchInputId"
           v-model="searchKeyword"
+          type="search"
           class="mdmp-search-input"
-          placeholder="搜索配送地点"
-          clearable
+          placeholder="搜索配送地点（输入后出现联想列表）"
           autocomplete="off"
           @keydown.enter.prevent="runKeywordSearch"
         />
